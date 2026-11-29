@@ -345,6 +345,10 @@ export async function activate(context: vscode.ExtensionContext) {
             return;
         }
 
+        if (documentHashMemory.isUnchanged(document)) {
+            return;
+        }
+
         // Check if the document is visible in any editor
         const isVisible = vscode.window.visibleTextEditors.some(editor =>
             editor.document.uri.toString().replaceAll('\\', '/') === document.uri.toString().replaceAll('\\', '/'));
@@ -381,9 +385,6 @@ export async function activate(context: vscode.ExtensionContext) {
         });
 
         await enqueueAnalysis(async () => {
-            if (documentHashMemory.isUnchanged(document)) {
-                return;
-            }
             await runCppcheckOnFileXML(document, commandPath, processedArgs);
         });
 
