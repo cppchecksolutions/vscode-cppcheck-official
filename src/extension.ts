@@ -801,6 +801,7 @@ async function runFullAnalysis(
                 resolve();
             });
         });
+        resolve();
     });
 
     statusBar.setRunning(false);
