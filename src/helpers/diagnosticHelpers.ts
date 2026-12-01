@@ -30,6 +30,73 @@ const criticalWarningTypes = [
 
 export const isCriticalWarning = (id: string) => criticalWarningTypes.includes(id);
 
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+function decodeUtf8(bytes: number[]): string | undefined {
+    try {
+        return strictUtf8.decode(Uint8Array.from(bytes));
+    } catch {
+        return undefined;
+    }
+}
+
+// Control characters that are decoded. The others are left as text, because a path such as
+// C:\project\001\src looks the same as an escaped control character
+const DECODED_CONTROL_CHARACTERS = new Set([0x09, 0x0a, 0x0d]);
+
+// The byte of a \ooo escape at position i, but only if cppcheck could have produced it
+function escapedByteAt(s: string, i: number): number | undefined {
+    if (s[i] !== '\\') {
+        return undefined;
+    }
+    const digits = s.slice(i + 1, i + 4);
+    if (!/^[0-3][0-7]{2}$/.test(digits)) {
+        return undefined;
+    }
+    const byte = parseInt(digits, 8);
+    // cppcheck never escapes printable ASCII, so for example \100 is a literal backslash followed by 100
+    return byte < 0x20 || byte >= 0x7f ? byte : undefined;
+}
+
+// cppcheck writes every byte that is not printable ASCII as a backslash and three octal digits, but leaves a
+// literal backslash alone. The two cannot always be told apart, so something is only decoded when it could
+// have been produced by cppcheck and, for non ASCII, when the bytes together form valid UTF-8.
+export function decodeCppcheckEscapes(s: string): string {
+    let result = '';
+    let i = 0;
+    while (i < s.length) {
+        const first = escapedByteAt(s, i);
+        if (first !== undefined && first < 0x80 && DECODED_CONTROL_CHARACTERS.has(first)) {
+            result += String.fromCharCode(first);
+            i += 4;
+            continue;
+        }
+        if (first !== undefined && first >= 0x80) {
+            const length = first >= 0xf0 ? 4 : first >= 0xe0 ? 3 : first >= 0xc0 ? 2 : 0;
+            if (length > 0) {
+                const bytes = [first];
+                for (let k = 1; k < length; k++) {
+                    const next = escapedByteAt(s, i + 4 * k);
+                    if (next === undefined) {
+                        break;
+                    }
+                    bytes.push(next);
+                }
+                const decoded = bytes.length === length ? decodeUtf8(bytes) : undefined;
+                if (decoded !== undefined) {
+                    result += decoded;
+                    i += 4 * length;
+                    continue;
+                }
+            }
+        }
+        // Not an escape, or not a valid one: most likely a literal backslash followed by digits, as in C:\2024\src
+        result += s[i];
+        i += 1;
+    }
+    return result;
+}
+
 export function setUpDiagnostic(lineStart : number, colStart : number, lineEnd : number, colEnd : number, warningId : string, warningMessage : string, severity : vscode.DiagnosticSeverity) {
     const range = new vscode.Range(lineStart, colStart, lineEnd, colEnd);
     const diagnostic = new vscode.Diagnostic(range, warningMessage, severity);
