@@ -34,12 +34,18 @@ const fakeCppcheckSource = `
         process.exit(0);
     }
     process.on('exit', () => fs.appendFileSync(process.env.FAKE_CPPCHECK_LOG + '.done', 'done\\n'));
+    // Read the report before logging the call, so a test can change the report as soon as the call shows up in the log
+    const report = fs.readFileSync(process.env.FAKE_CPPCHECK_XML, 'utf8');
     fs.appendFileSync(process.env.FAKE_CPPCHECK_LOG, JSON.stringify(args) + '\\n');
-    process.stderr.write(fs.readFileSync(process.env.FAKE_CPPCHECK_XML, 'utf8'));
-    if (process.env.FAKE_CPPCHECK_STDOUT) {
-        process.stdout.write(process.env.FAKE_CPPCHECK_STDOUT);
-    }
-    process.exitCode = Number(process.env.FAKE_CPPCHECK_EXIT || 0);
+    // Calls with an argument that has a path component starting with "slow" take a while
+    const delay = args.some(a => a.includes('/slow')) ? Number(process.env.FAKE_CPPCHECK_SLOW_MS || 0) : 0;
+    setTimeout(() => {
+        process.stderr.write(report);
+        if (process.env.FAKE_CPPCHECK_STDOUT) {
+            process.stdout.write(process.env.FAKE_CPPCHECK_STDOUT);
+        }
+        process.exitCode = Number(process.env.FAKE_CPPCHECK_EXIT || 0);
+    }, delay);
 `;
 
 const sampleSource = [
@@ -324,6 +330,7 @@ suite('Analysis', function () {
 		restoreWindow();
 		delete process.env.FAKE_CPPCHECK_VERSION;
 		delete process.env.FAKE_CPPCHECK_EXIT;
+		delete process.env.FAKE_CPPCHECK_SLOW_MS;
 		delete process.env.FAKE_CPPCHECK_STDOUT;
 		await setSetting('path', fakeCppcheck);
 		await setSetting('enable', undefined);
@@ -484,6 +491,16 @@ suite('Analysis', function () {
 			await setSetting('arguments', `--project=${project}`);
 			return project;
 		}
+
+		test('Starting a full analysis while one is running joins it', async () => {
+			process.env.FAKE_CPPCHECK_SLOW_MS = '1000';
+			const project = path.join(workDir, 'slow-compile_commands.json');
+			fs.writeFileSync(project, '[]');
+			await setSetting('arguments', `--project=${project}`);
+			setReport([]);
+			await Promise.all([runFullAnalysis('-j1'), runFullAnalysis('-j1')]);
+			assert.strictEqual(invocations().length, 1);
+		});
 
 		test('compile_commands.json: analyzes the whole project', async () => {
 			const first = writeWorkFile('first.cpp');
@@ -1245,6 +1262,54 @@ suite('Analysis', function () {
 				// The flag is module state in the extension, make sure it does not leak into other tests
 				await runUntilPremiumFlag(() => openAndAnalyze(file), false);
 			}
+		});
+	});
+
+	suite('Scheduling', () => {
+		test('A burst of saves during an analysis ends up as one more analysis', async () => {
+			const file = writeWorkFile('slow.cpp');
+			setReport([]);
+			await openAndAnalyze(file);
+			const before = invocations().length;
+
+			process.env.FAKE_CPPCHECK_SLOW_MS = '1500';
+			for (let i = 0; i < 5; i++) {
+				await editAndSave(file);
+			}
+			await waitFor(() => invocations().length - before >= 2, 'the trailing analysis');
+			await waitForAnalysesToSettle();
+			await quietPeriod();
+
+			// The first save starts a run, the other four are coalesced into one run after it
+			assert.strictEqual(invocations().length - before, 2);
+		});
+
+		test('A slow analysis does not delay other files', async () => {
+			process.env.FAKE_CPPCHECK_SLOW_MS = '3000';
+			const slow = writeWorkFile('slow.cpp');
+			const fast = writeWorkFile('fast.cpp');
+			setReport([]);
+			await editAndSave(slow);
+			await waitFor(() => invocations().length > 0, 'the slow analysis to start');
+			setReport([{ id: 'nullPointer', severity: 'error', msg: 'Null pointer dereference', locations: [{ file: fast, line: 3 }] }]);
+
+			const started = Date.now();
+			const document = await editAndSave(fast);
+			await waitFor(() => cppcheckDiagnostics(document.uri).length === 1, 'the warning of the fast file');
+			assert.ok(Date.now() - started < 2500, 'the fast file had to wait for the slow one');
+		});
+
+		test('After a failed analysis later analyses still run', async () => {
+			const file = writeWorkFile('main.cpp');
+			setReport([{ id: 'nullPointer', severity: 'error', msg: 'Null pointer dereference', locations: [{ file, line: 3 }] }]);
+			const messages = captureMessages();
+			await setSetting('path', path.join(workDir, 'no-such-cppcheck'));
+			await editAndSave(file);
+			await waitFor(() => messages.error.some(m => m.includes('failed to start')), 'the analysis to fail');
+
+			await setSetting('path', fakeCppcheck);
+			const document = await openAndAnalyze(file);
+			await waitFor(() => cppcheckDiagnostics(document.uri).length === 1, 'one diagnostic');
 		});
 	});
 });

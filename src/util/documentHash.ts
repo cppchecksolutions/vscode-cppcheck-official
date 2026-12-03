@@ -13,8 +13,8 @@ export class DocumentHashMemory {
         const old = this.hashes.get(document.fileName);
         return old !== undefined && old === getDocumentSha1(document);
     }
-    remember(document: vscode.TextDocument) {
-        this.hashes.set(document.fileName, getDocumentSha1(document));
+    remember(document: vscode.TextDocument, hash: string = getDocumentSha1(document)) {
+        this.hashes.set(document.fileName, hash);
     }
     forget(document: vscode.TextDocument) {
         this.hashes.delete(document.fileName);

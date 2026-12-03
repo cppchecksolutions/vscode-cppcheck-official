@@ -7,6 +7,7 @@ export class StatusBar implements vscode.Disposable {
     private readonly severity = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 9);
     private readonly hiddenTypes = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 8);
     private readonly fullAnalysis = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 8);
+    private running = 0;
 
     constructor(private readonly projectFileStore: ProjectFileStore) {
         this.severity.command = 'cppcheck-official.selectMinSeverity';
@@ -22,7 +23,8 @@ export class StatusBar implements vscode.Disposable {
 
     // Was checksRunning = x; updateProgressIndicator()
     setRunning(running: boolean) {
-        if (running) {
+        this.running = Math.max(0, this.running + (running ? 1 : -1));
+        if (this.running > 0) {
             this.progress.text = '$(loading~spin) Cppcheck Running ..';
             this.progress.show();
             // To avoid crowding status bar we alternate between progress indicator and severity option item

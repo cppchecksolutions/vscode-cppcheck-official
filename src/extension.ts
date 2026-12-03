@@ -10,7 +10,12 @@ import { ProjectFileStore, writeSuppressionToProjectFile, isFileInCompilationDat
 import { extractRelatedInformation, setUpDiagnostic, isCriticalWarning } from './helpers/diagnosticHelpers';
 import { processArguments, SeverityNumber, parseSeverity, severityToNumber } from './helpers/settingsHelpers';
 import { getArguments } from './util/settingsFile';
-import { DocumentHashMemory } from './util/documentHash';
+import { AnalysisScheduler } from './util/analysisScheduler';
+import { DocumentHashMemory, getDocumentSha1 } from './util/documentHash';
+
+// Analyses of different files may run side by side, but never more than this many
+const MAX_PARALLEL_ANALYSES = 2;
+const scheduler = new AnalysisScheduler(MAX_PARALLEL_ANALYSES);
 
 let projectFileStore: ProjectFileStore;
 let diagnosticStore: DiagnosticStore;
@@ -20,7 +25,107 @@ let statusBar: StatusBar;
 let previewAnalysisTimer: NodeJS.Timeout | undefined;
 let previewedDocument: vscode.TextDocument | undefined;
 let usesPremiumCppcheck = false;
-let analysisQueue: Promise<void> = Promise.resolve();
+let fullAnalysis: Promise<void> | undefined;
+
+function isDocumentVisible(document: vscode.TextDocument): boolean {
+    return vscode.window.visibleTextEditors.some(editor =>
+        editor.document.uri.toString().replaceAll('\\', '/') === document.uri.toString().replaceAll('\\', '/'));
+}
+
+function checkCppcheckAvailable(commandPath: string): void {
+    cp.exec(`"${commandPath}" --version`, (error, stdout) => {
+        if (error) {
+            vscode.window.showErrorMessage(
+                `Cppcheck: Could not find or run '${commandPath}'. ` +
+                `Please install cppcheck or set 'cppcheck-official.path' correctly.`
+            );
+            return;
+        }
+        usesPremiumCppcheck = stdout.toLowerCase().includes('premium');
+    });
+}
+
+async function handleDocument(document: vscode.TextDocument): Promise<void> {
+    // Cheap checks first, they run for every event
+    if (!["c", "cpp"].includes(document.languageId)) {
+        return;
+    }
+    if (documentHashMemory.isUnchanged(document)) {
+        return;
+    }
+    if (!isDocumentVisible(document)) {
+        return;
+    }
+    try {
+        // Events for the same file that arrive close together are coalesced here
+        await scheduler.run(document.uri.toString(), () => analyzeDocument(document));
+    } catch (err) {
+        // The user has already been told what went wrong, this keeps the event listeners from rejecting
+        console.error('Cppcheck analysis failed:', err);
+    }
+}
+
+async function analyzeDocument(document: vscode.TextDocument): Promise<void> {
+    // The job may have waited for a while, so the file could have been analyzed, closed or hidden since
+    if (documentHashMemory.isUnchanged(document) || !isDocumentVisible(document)) {
+        return;
+    }
+
+    const config = vscode.workspace.getConfiguration();
+    const isEnabled = config.get<boolean>("cppcheck-official.enable", true);
+    const userPath = config.get<string>("cppcheck-official.path")?.trim() || "";
+    const commandPath = userPath ? resolvePath(userPath) : "cppcheck";
+
+    // If disabled, clear any existing diagnostics for this doc.
+    if (!isEnabled) {
+        diagnosticStore.clearForDocument(document.uri.toString());
+        documentHashMemory.forget(document);
+        return;
+    }
+
+    const processedArgs = await processArguments(getArguments(config));
+    checkCppcheckAvailable(commandPath);
+    await runCppcheckOnFileXML(document, commandPath, processedArgs);
+
+    diagnosticStore.applyMinSeverity(parseSeverity(config.get<string>("cppcheck-official.minSeverity", "info")));
+    statusBar.updateMinSeverity();
+}
+
+// Always settles: resolves when the process has ended, rejects if it could not be started
+function runCppcheckProcess(commandPath: string, args: string[]): Promise<{ code: number | null; xml: string }> {
+    return new Promise((resolve, reject) => {
+        const proc = cp.spawn(commandPath, args, { cwd: findWorkspaceRoot() });
+        let xml = '';
+        let out = '';
+        proc.stderr.on('data', d => xml += d.toString());
+        proc.stdout.on('data', d => out += d.toString());
+        // if spawn fails (e.g. ENOENT or permission denied)
+        proc.on('error', err => {
+            console.error('Failed to start cppcheck:', err);
+            vscode.window.showErrorMessage(`Cppcheck failed to start: ${err.message}`);
+            reject(err);
+        });
+        proc.on('close', code => {
+            if (code && code > 0) {
+                // Non-zero code means an error has occured
+                const message = out.trim().length > 0 ? out.trim() : `Cppcheck failed with code ${code} (unknown error)`;
+                vscode.window.showErrorMessage(`${message}, Command: ${commandPath} ${args.join(' ')}`);
+            }
+            resolve({ code, xml });
+        });
+    });
+}
+
+// The errors of a cppcheck report, or undefined if the report cannot be parsed
+async function parseCppcheckXml(xml: string): Promise<any[] | undefined> {
+    try {
+        const result = await new xml2js.Parser({ explicitArray: true }).parseStringPromise(xml);
+        return result?.results?.errors?.[0]?.error ?? [];
+    } catch (err) {
+        console.error('XML parse error:', err);
+        return undefined;
+    }
+}
 
 // This method is called when your extension is activated.
 // Your extension is activated the very first time the command is executed.
@@ -274,20 +379,14 @@ export async function activate(context: vscode.ExtensionContext) {
                 var  args = getArguments(config);
                 const processedArgs = await processArguments(args);
 
-                // Check if cppcheck is available
-                cp.exec(`"${commandPath}" --version`, (error, stdout) => {
-                    if (error) {
-                        vscode.window.showErrorMessage(
-                            `Cppcheck: Could not find or run '${commandPath}'. ` +
-                            `Please install cppcheck or set 'cppcheck-official.path' correctly.`
-                        );
-                        return;
-                    }
-                    usesPremiumCppcheck = stdout.toLowerCase().includes('premium'); 
-                });
+                checkCppcheckAvailable(commandPath);
 
-                // Run
-                await enqueueAnalysis(() => runFullAnalysis(commandPath, processedArgs, selection.value));
+                // A second request while a full analysis is running joins it instead of starting another one
+                if (!fullAnalysis) {
+                    fullAnalysis = runFullAnalysis(commandPath, processedArgs, selection.value)
+                        .finally(() => { fullAnalysis = undefined; });
+                }
+                await fullAnalysis;
 
                 const minSevString = config.get<string>("cppcheck-official.minSeverity", "info");
                 diagnosticStore.applyMinSeverity(parseSeverity(minSevString));
@@ -331,67 +430,6 @@ export async function activate(context: vscode.ExtensionContext) {
 
     // Call update function once at setup to set the UI text to the settings current value
     statusBar.updateMinSeverity();
-
-    function enqueueAnalysis(job: () => Promise<void>): Promise<void> {
-        const run = analysisQueue.then(job, job);
-        analysisQueue = run.catch(() => {});
-        return run;
-    }
-
-    async function handleDocument(document: vscode.TextDocument) {
-        // Only process C/C++ files.
-        if (!["c", "cpp"].includes(document.languageId)) {
-            // Not a C/C++ file, skip
-            return;
-        }
-
-        if (documentHashMemory.isUnchanged(document)) {
-            return;
-        }
-
-        // Check if the document is visible in any editor
-        const isVisible = vscode.window.visibleTextEditors.some(editor =>
-            editor.document.uri.toString().replaceAll('\\', '/') === document.uri.toString().replaceAll('\\', '/'));
-        if (!isVisible) {
-            // Document is not visible, skip
-            return;
-        }
-
-        const config = vscode.workspace.getConfiguration();
-        const isEnabled = config.get<boolean>("cppcheck-official.enable", true);
-        const userPath = config.get<string>("cppcheck-official.path")?.trim() || "";
-        const commandPath = userPath ? resolvePath(userPath) : "cppcheck";
-
-        var  args = getArguments(config);
-        const processedArgs = await processArguments(args);
-
-        // If disabled, clear any existing diagnostics for this doc.
-        if (!isEnabled) {
-            diagnosticStore.clearForDocument(document.uri.toString());
-            documentHashMemory.forget(document);
-            return;
-        }
-
-        // Check if cppcheck is available
-        cp.exec(`"${commandPath}" --version`, (error, stdout) => {
-            if (error) {
-                vscode.window.showErrorMessage(
-                    `Cppcheck: Could not find or run '${commandPath}'. ` +
-                    `Please install cppcheck or set 'cppcheck-official.path' correctly.`
-                );
-                return;
-            }
-            usesPremiumCppcheck = stdout.toLowerCase().includes('premium'); 
-        });
-
-        await enqueueAnalysis(async () => {
-            await runCppcheckOnFileXML(document, commandPath, processedArgs);
-        });
-
-        const minSevString = config.get<string>("cppcheck-official.minSeverity", "info");
-        diagnosticStore.applyMinSeverity(parseSeverity(minSevString));
-        statusBar.updateMinSeverity();
-    }
 
     // Listen for file saves.
     vscode.workspace.onDidSaveTextDocument(handleDocument, null, context.subscriptions);
@@ -518,49 +556,21 @@ async function runCppcheckOnFileXML(
         args.push(filePath);
     }
 
-    // Clear existing diagnostics for this file
+    // cppcheck reads the saved file, so only a clean document tells us what was analyzed. The hash is taken now:
+    // the file may change while cppcheck is running, and a trailing run must not mistake that for analyzed
+    const analyzedHash = getDocumentSha1(document);
+    const analyzedContentIsOnDisk = !document.isDirty;
     diagnosticStore.resetFile(document.uri.toString());
     documentHashMemory.forget(document);
 
-    let proc;
-    const cwd = findWorkspaceRoot();
-    proc = cp.spawn(commandPath, args, {
-        cwd,
-    });
-
-    await new Promise<void>((resolve, reject) => {
-        // if spawn fails (e.g. ENOENT or permission denied)
-        proc.on("error", (err) => {
-            console.error("Failed to start cppcheck:", err);
-            vscode.window.showErrorMessage(`Cppcheck failed to start: ${err.message}`);
-            reject(err);
-        });
-
-        let xmlOutput = "";
-        let out = "";
-        proc.stderr.on("data", d => xmlOutput += d.toString());
-        proc.stdout.on("data", d => out += d.toString());
-        proc.on("close", code => {
-            if (code && code > 0) {
-                // Non-zero code means an error has occured
-                let errorMessage = `Cppcheck failed with code ${code} (unknown error)`;
-                if (out.trim().length > 0) {
-                    errorMessage = out.trim();
-                }
-                errorMessage = `${errorMessage}, Command: ${commandPath} ${args.join(' ')}`;
-                vscode.window.showErrorMessage(errorMessage);
-            }
-            const parser = new xml2js.Parser({ explicitArray: true });
-            parser.parseString(xmlOutput, async (err, result) => {
-                if (err) {
-                    console.error("XML parse error:", err);
-                    resolve();
-                    return;
-                }
-
-                const errors = result?.results?.errors?.[0]?.error || [];
-                const diagnostics: Record<string, vscode.Diagnostic[]> = {};
-                for (const e of errors) {
+    statusBar.setRunning(true);
+    try {
+        const { code, xml } = await runCppcheckProcess(commandPath, args);
+        const errors = await parseCppcheckXml(xml);
+        if (errors) {
+            const diagnostics: Record<string, vscode.Diagnostic[]> = {};
+            for (const e of errors) {
+                try {
                     const locations = e.location || [];
                     if (!locations.length) {
                         continue;
@@ -641,21 +651,20 @@ async function runCppcheckOnFileXML(
                             diagnostics[uri].push(diagnostic);
                         }
                     }
-                }
-                const sourceDocumentUri = document.uri.toString();
-                diagnosticStore.add(diagnostics, sourceDocumentUri);
-
-                resolve();
-            });
-
-            // If checks have run without error, save hashed document content to memory
-            if (!code) {
-                documentHashMemory.remember(document);
+                    } catch (err) {
+                        // One malformed entry must not cost the warnings of all the others
+                        console.error(`Skipped cppcheck error ${e?.$?.id}:`, err);
+                    }
             }
-        });
-    });
-
-    statusBar.setRunning(false);
+            diagnosticStore.add(diagnostics, document.uri.toString());
+        }
+        // If checks have run without error, remember which content was analyzed
+        if (!code && errors && analyzedContentIsOnDisk) {
+            documentHashMemory.remember(document, analyzedHash);
+        }
+    } finally {
+        statusBar.setRunning(false);
+    }
 }
 
 async function runFullAnalysis(
@@ -666,11 +675,6 @@ async function runFullAnalysis(
     if (!processedArgs.includes("--project=")) {
         throw new Error("Full analysis called without specified project file!");
     }
-
-    statusBar.setRunning(true);
-
-    // Clear existing diagnostics for all files
-    diagnosticStore.clearAll();
 
     // We always call cppcheck with severity level info, and then filter warnings when displaying them
     const minSevNum = SeverityNumber.Info;
@@ -695,45 +699,17 @@ async function runFullAnalysis(
         args.push('--premium=safety-off');
     }
 
-    let proc;
-    const cwd = findWorkspaceRoot();
-    proc = cp.spawn(commandPath, args, {
-        cwd,
-    });
+    statusBar.setRunning(true);
+    try {
+        // Clear existing diagnostics for all files
+        diagnosticStore.clearAll();
 
-    await new Promise<void>((resolve, reject) => {
-        // if spawn fails (e.g. ENOENT or permission denied)
-        proc.on("error", (err) => {
-            console.error("Failed to start cppcheck:", err);
-            vscode.window.showErrorMessage(`Cppcheck failed to start: ${err.message}`);
-            reject(err);
-        });
-
-        let xmlOutput = "";
-        let out = "";
-        proc.stderr.on("data", d => xmlOutput += d.toString());
-        proc.stdout.on("data", d => out += d.toString());
-        proc.on("close", code => {
-            if (code && code > 0) {
-                // Non-zero code means an error has occured
-                let errorMessage = `Cppcheck failed with code ${code} (unknown error)`;
-                if (out.trim().length > 0) {
-                    errorMessage = out.trim();
-                }
-                errorMessage = `${errorMessage}, Command: ${commandPath} ${args.join(' ')}`;
-                vscode.window.showErrorMessage(errorMessage);
-            }
-            const parser = new xml2js.Parser({ explicitArray: true });
-            parser.parseString(xmlOutput, async (err, result) => {
-                if (err) {
-                    console.error("XML parse error:", err);
-                    resolve();
-                    return;
-                }
-
-                const errors = result?.results?.errors?.[0]?.error || [];
-                const diagnostics: Record<string, vscode.Diagnostic[]> = {};
-                for (const e of errors) {
+        const { xml } = await runCppcheckProcess(commandPath, args);
+        const errors = await parseCppcheckXml(xml);
+        if (errors) {
+            const diagnostics: Record<string, vscode.Diagnostic[]> = {};
+            for (const e of errors) {
+                try {
                     const locations = e.location || [];
                     if (!locations.length) {
                         continue;
@@ -751,7 +727,7 @@ async function runFullAnalysis(
 
                     // Cppcheck line number is 1-indexed, while VS Code uses 0-indexing
                     let line = Number(mainLoc.line) - 1;
-                    // Invalid line number usually means non-analysis output 
+                    // Invalid line number usually means non-analysis output
                     if (isNaN(line) || line < 0 || line >= mainLocDocument.lineCount) {
                         if (isCriticalWarning(e.$.id)) {
                             line = 0;
@@ -779,31 +755,31 @@ async function runFullAnalysis(
                     // Set up a vscode.diagnostic object
                     const colEnd = mainLocDocument ? mainLocDocument.lineAt(line).text.length : col;
                     const diagnostic = setUpDiagnostic(line, col, line, colEnd, e.$.id, e.$.msg, severity);
-                    
+
                     diagnosticStore.track(diagnostic, { symbolName, mainLocLine });
 
                     // Parse Related Information
                     const relatedInfos: vscode.DiagnosticRelatedInformation[] = await extractRelatedInformation(locations);
-                    
                     if (relatedInfos.length > 0) {
                         diagnostic.relatedInformation = relatedInfos;
                     }
-                    
+
                     const uri = mainLocDocument.uri.toString();
-                    if (diagnostics[uri] === null || diagnostics[uri] === undefined) {
+                    if (diagnostics[uri] === null || diagnostics[uri] === undefined) {
                         diagnostics[uri] = [];
                     }
                     diagnostics[uri].push(diagnostic);
+                } catch (err) {
+                    // One malformed entry must not cost the warnings of all the others
+                    console.error(`Skipped cppcheck error ${e?.$?.id}:`, err);
                 }
+            }
 
-                diagnosticStore.add(diagnostics);
-
-                resolve();
-            });
-        });
-    });
-
-    statusBar.setRunning(false);
+            diagnosticStore.add(diagnostics);
+        }
+    } finally {
+        statusBar.setRunning(false);
+    }
 }
 
 // This method is called when your extension is deactivated
