@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { extractRelatedInformation } from '../helpers/diagnosticHelpers';
+import { extractRelatedInformation, decodeCppcheckEscapes } from '../helpers/diagnosticHelpers';
 import { getPremiumCertLink } from '../util/documentation';
 import { splitArgsAndResolvePaths } from '../util/path';
 import { writeSuppressionToProjectFile } from '../util/files';
@@ -186,5 +186,83 @@ suite('getPremiumCertLink', () => {
 	test('CERT C++ rules do not get a link', () => {
 		// The links point at the CERT C standard, and the C++ categories (e.g. ctr, oop) are not in the map
 		assert.strictEqual(getPremiumCertLink('premium-cert-ctr50-cpp'), '');
+	});
+});
+
+suite('decodeCppcheckEscapes', () => {
+	// What cppcheck does: every byte that is not printable ASCII becomes a backslash and three octal digits
+	function encodeLikeCppcheck(text: string): string {
+		let encoded = '';
+		for (const byte of Buffer.from(text, 'utf8')) {
+			encoded += byte >= 0x20 && byte < 0x7f ? String.fromCharCode(byte) : '\\' + byte.toString(8).padStart(3, '0');
+		}
+		return encoded;
+	}
+
+	suite('escaped text', () => {
+		test('Two, three and four byte UTF-8 sequences', () => {
+			assert.strictEqual(decodeCppcheckEscapes('\\303\\244'), 'ä');
+			assert.strictEqual(decodeCppcheckEscapes('\\342\\202\\254'), '€');
+			assert.strictEqual(decodeCppcheckEscapes('\\360\\237\\230\\200'), '😀');
+		});
+
+		test('Escapes between ordinary text', () => {
+			assert.strictEqual(decodeCppcheckEscapes('Variable \\303\\244 is not used'), 'Variable ä is not used');
+		});
+
+		test('Tab, line feed and carriage return', () => {
+			assert.strictEqual(decodeCppcheckEscapes('a\\011b\\012c\\015d'), 'a\tb\nc\rd');
+		});
+
+		test('Text without escapes is returned unchanged', () => {
+			assert.strictEqual(decodeCppcheckEscapes(''), '');
+			assert.strictEqual(decodeCppcheckEscapes('Null pointer dereference'), 'Null pointer dereference');
+		});
+
+		test('Text that is already Unicode is not altered', () => {
+			assert.strictEqual(decodeCppcheckEscapes('Größe 😀 ok'), 'Größe 😀 ok');
+		});
+
+		test('Whatever cppcheck encodes is decoded again', () => {
+			for (const text of ['Größe', '日本語 path', 'emoji 😀 and €', 'tab\there', 'line1\nline2', 'C:\\dir\\ä.py']) {
+				assert.strictEqual(decodeCppcheckEscapes(encodeLikeCppcheck(text)), text, text);
+			}
+		});
+	});
+
+	suite('literal backslashes followed by digits are kept', () => {
+		test('Windows path with a year (a lone continuation byte)', () => {
+			assert.strictEqual(decodeCppcheckEscapes('C:\\work\\2024\\src\\misra.py'), 'C:\\work\\2024\\src\\misra.py');
+		});
+
+		test('Windows path with digits that are printable ASCII', () => {
+			assert.strictEqual(decodeCppcheckEscapes('C:\\100files'), 'C:\\100files');
+			assert.strictEqual(decodeCppcheckEscapes('C:\\101\\102'), 'C:\\101\\102');
+		});
+
+		test('Digits that cannot be a byte (first digit above 3)', () => {
+			assert.strictEqual(decodeCppcheckEscapes('C:\\500\\777'), 'C:\\500\\777');
+		});
+
+		test('Numbered folders that look like control characters', () => {
+			assert.strictEqual(decodeCppcheckEscapes('C:\\project\\001\\src'), 'C:\\project\\001\\src');
+			assert.strictEqual(decodeCppcheckEscapes('C:\\project\\033\\177'), 'C:\\project\\033\\177');
+		});
+
+		test('Incomplete or invalid UTF-8 is left as it is', () => {
+			assert.strictEqual(decodeCppcheckEscapes('abc\\303'), 'abc\\303');       // truncated
+			assert.strictEqual(decodeCppcheckEscapes('\\303x'), '\\303x');           // not followed by a continuation byte
+			assert.strictEqual(decodeCppcheckEscapes('\\300\\200'), '\\300\\200');   // overlong encoding
+			assert.strictEqual(decodeCppcheckEscapes('\\355\\240\\200'), '\\355\\240\\200'); // surrogate
+		});
+
+		test('A path with a year followed by a real escape', () => {
+			assert.strictEqual(decodeCppcheckEscapes('C:\\2024\\x \\303\\244'), 'C:\\2024\\x ä');
+		});
+	});
+
+	test('Known limitation: components that spell out a valid UTF-8 sequence cannot be told apart from an escape', () => {
+		// C:\303\244 is both a path with the folders 303 and 244 and the escaped form of ä
+		assert.strictEqual(decodeCppcheckEscapes('C:\\303\\244'), 'C:ä');
 	});
 });
