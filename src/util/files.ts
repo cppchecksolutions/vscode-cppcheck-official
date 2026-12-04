@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as path from "path";
 import * as fs from 'fs';
 import * as xml2js from 'xml2js';
-import { findWorkspaceRoot } from './path';
+import { findWorkspaceRoot, resolvePath } from './path';
 
 export class ProjectFileStore {
     private projectFileUri : vscode.Uri | undefined;
@@ -135,24 +135,6 @@ export async function isFileInCompilationDatabase(dbPath: string, filePath: stri
     }
 }
 
-async function getImportedProjectPath(cppcheckProjectFile: string): Promise<string | undefined> {
-    try {
-        const content = await fs.promises.readFile(cppcheckProjectFile, 'utf8');
-        const parsed = await new xml2js.Parser({ explicitArray: true }).parseStringPromise(content);
-        const imported: unknown = parsed?.project?.importproject?.[0];
-        if (typeof imported !== 'string' || imported.trim() === '') {
-            return undefined;
-        }
-        const normalized = imported.trim().replaceAll('\\', '/');
-        return path.isAbsolute(normalized)
-            ? path.normalize(normalized)
-            : path.resolve(path.dirname(cppcheckProjectFile), normalized);
-    } catch {
-        // Unreadable or invalid XML: let cppcheck report the problem itself
-        return undefined;
-    }
-}
-
 export async function getCompilationDatabasePath(absoluteProjectFilePath: string): Promise<string | undefined> {
     if (absoluteProjectFilePath.endsWith('.json')) {
         return absoluteProjectFilePath;
@@ -163,4 +145,46 @@ export async function getCompilationDatabasePath(absoluteProjectFilePath: string
         return imported?.endsWith('.json') ? imported : undefined;
     }
     return undefined;
+}
+
+// A path element of a .cppcheck project file, resolved against the directory of the project file
+async function getProjectFilePath(cppcheckProjectFile: string, element: 'importproject' | 'builddir'): Promise<string | undefined> {
+    try {
+        const content = await fs.promises.readFile(cppcheckProjectFile, 'utf8');
+        const parsed = await new xml2js.Parser({ explicitArray: true }).parseStringPromise(content);
+        const value: unknown = parsed?.project?.[element]?.[0];
+        if (typeof value !== 'string' || value.trim() === '') {
+            return undefined;
+        }
+        const normalized = value.trim().replaceAll('\\', '/');
+        return path.isAbsolute(normalized)
+            ? path.normalize(normalized)
+            : path.resolve(path.dirname(cppcheckProjectFile), normalized);
+    } catch {
+        // Unreadable or invalid XML: let cppcheck report the problem itself
+        return undefined;
+    }
+}
+
+async function getImportedProjectPath(cppcheckProjectFile: string): Promise<string | undefined> {
+    return getProjectFilePath(cppcheckProjectFile, 'importproject');
+}
+
+const BUILD_DIR_OPTION = '--cppcheck-build-dir=';
+
+// The build directory that cppcheck will use for these arguments, if any. Two cppcheck processes must not share one.
+export async function getBuildDirectory(args: string[], absoluteProjectFilePath?: string): Promise<string | undefined> {
+    const option = args.find(a => a.startsWith(BUILD_DIR_OPTION));
+    let directory: string | undefined;
+    if (option !== undefined) {
+        const value = option.slice(BUILD_DIR_OPTION.length).replace(/^"(.*)"$/, '$1');
+        directory = value ? resolvePath(value) : undefined;
+    } else if (absoluteProjectFilePath?.endsWith('.cppcheck')) {
+        directory = await getProjectFilePath(absoluteProjectFilePath, 'builddir');
+    }
+    if (directory === undefined) {
+        return undefined;
+    }
+    const normalized = path.normalize(directory);
+    return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }

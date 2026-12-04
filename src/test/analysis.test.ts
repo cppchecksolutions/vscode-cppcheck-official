@@ -28,18 +28,48 @@ interface CppcheckError {
 
 const fakeCppcheckSource = `
     const fs = require('fs');
+    const path = require('path');
     const args = process.argv.slice(2);
     if (args.includes('--version')) {
         console.log(process.env.FAKE_CPPCHECK_VERSION || 'Cppcheck 2.99');
         process.exit(0);
     }
-    process.on('exit', () => fs.appendFileSync(process.env.FAKE_CPPCHECK_LOG + '.done', 'done\\n'));
-    fs.appendFileSync(process.env.FAKE_CPPCHECK_LOG, JSON.stringify(args) + '\\n');
-    process.stderr.write(fs.readFileSync(process.env.FAKE_CPPCHECK_XML, 'utf8'));
-    if (process.env.FAKE_CPPCHECK_STDOUT) {
-        process.stdout.write(process.env.FAKE_CPPCHECK_STDOUT);
+
+    // Like cppcheck with a build directory: two processes must not use it at the same time
+    let ownsBuildDirLock = false;
+    let buildDirLock = '';
+    const buildDirArg = args.find(a => a.startsWith('--cppcheck-build-dir='));
+    if (buildDirArg) {
+        const buildDir = buildDirArg.slice('--cppcheck-build-dir='.length);
+        fs.mkdirSync(buildDir, { recursive: true });
+        buildDirLock = path.join(buildDir, 'fake.lock');
+        try {
+            fs.writeFileSync(buildDirLock, String(process.pid), { flag: 'wx' });
+            ownsBuildDirLock = true;
+        } catch {
+            // Somebody else is using the build directory right now
+            fs.appendFileSync(process.env.FAKE_CPPCHECK_LOG + '.overlap', 'overlap\\n');
+        }
     }
-    process.exitCode = Number(process.env.FAKE_CPPCHECK_EXIT || 0);
+    process.on('exit', () => {
+        if (ownsBuildDirLock) {
+            fs.rmSync(buildDirLock, { force: true });
+        }
+        fs.appendFileSync(process.env.FAKE_CPPCHECK_LOG + '.done', 'done\\n');
+    });
+
+    // Read the report before logging the call, so a test can change the report as soon as the call shows up in the log
+    const report = fs.readFileSync(process.env.FAKE_CPPCHECK_XML, 'utf8');
+    fs.appendFileSync(process.env.FAKE_CPPCHECK_LOG, JSON.stringify(args) + '\\n');
+    // Calls with an argument that has a path component starting with "slow" take a while
+    const delay = args.some(a => a.includes('/slow')) ? Number(process.env.FAKE_CPPCHECK_SLOW_MS || 0) : 0;
+    setTimeout(() => {
+        process.stderr.write(report);
+        if (process.env.FAKE_CPPCHECK_STDOUT) {
+            process.stdout.write(process.env.FAKE_CPPCHECK_STDOUT);
+        }
+        process.exitCode = Number(process.env.FAKE_CPPCHECK_EXIT || 0);
+    }, delay);
 `;
 
 const sampleSource = [
@@ -102,6 +132,11 @@ suite('Analysis', function () {
 	let hiddenTypes: string[];
 	const window = vscode.window as unknown as { showQuickPick: unknown };
 	const originalShowQuickPick = window.showQuickPick;
+
+	function overlaps() {
+		const file = logFile + '.overlap';
+		return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).length : 0;
+	}
 
 	function invocations(): string[][] {
 		if (!fs.existsSync(logFile)) {
@@ -316,6 +351,7 @@ suite('Analysis', function () {
 		hiddenTypes = [];
         fs.rmSync(logFile, { force: true });
 		fs.rmSync(logFile + '.done', { force: true });
+		fs.rmSync(logFile + '.overlap', { force: true });
 		await setSetting('arguments', '');
 		await setSetting('minSeverity', 'info');
 	});
@@ -324,6 +360,7 @@ suite('Analysis', function () {
 		restoreWindow();
 		delete process.env.FAKE_CPPCHECK_VERSION;
 		delete process.env.FAKE_CPPCHECK_EXIT;
+		delete process.env.FAKE_CPPCHECK_SLOW_MS;
 		delete process.env.FAKE_CPPCHECK_STDOUT;
 		await setSetting('path', fakeCppcheck);
 		await setSetting('enable', undefined);
@@ -484,6 +521,51 @@ suite('Analysis', function () {
 			await setSetting('arguments', `--project=${project}`);
 			return project;
 		}
+
+		test('A save during a full analysis waits for it when a build directory is used', async () => {
+			process.env.FAKE_CPPCHECK_SLOW_MS = '1500';
+			const file = writeWorkFile('main.cpp');
+			const project = path.join(workDir, 'slow-compile_commands.json');
+			writeCompileCommands(project, [file]);
+			await setSetting('arguments', `--project=${project} --cppcheck-build-dir=${path.join(workDir, 'build')}`);
+			setReport([]);
+
+			const full = runFullAnalysis('-j1');
+			await waitFor(() => invocations().length === 1, 'the full analysis to start');
+			await editAndSave(file);
+			await quietPeriod();
+			assert.strictEqual(invocations().length, 1, 'the analysis of the saved file must wait for the full analysis');
+
+			await full;
+			await waitFor(() => invocations().length === 2, 'the analysis of the saved file to start after the full analysis');
+			await waitForAnalysesToSettle();
+			assert.strictEqual(overlaps(), 0);
+		});
+
+		test('Without a build directory a save during a full analysis is analyzed right away', async () => {
+			process.env.FAKE_CPPCHECK_SLOW_MS = '3000';
+			const file = writeWorkFile('main.cpp');
+			const project = path.join(workDir, 'slow-compile_commands.json');
+			writeCompileCommands(project, [file]);
+			await setSetting('arguments', `--project=${project}`);
+			setReport([]);
+
+			const full = runFullAnalysis('-j1');
+			await waitFor(() => invocations().length === 1, 'the full analysis to start');
+			await editAndSave(file);
+			await waitFor(() => invocations().length === 2, 'the analysis of the saved file to start during the full analysis', 2000);
+			await full;
+		});
+
+		test('Starting a full analysis while one is running joins it', async () => {
+			process.env.FAKE_CPPCHECK_SLOW_MS = '1000';
+			const project = path.join(workDir, 'slow-compile_commands.json');
+			fs.writeFileSync(project, '[]');
+			await setSetting('arguments', `--project=${project}`);
+			setReport([]);
+			await Promise.all([runFullAnalysis('-j1'), runFullAnalysis('-j1')]);
+			assert.strictEqual(invocations().length, 1);
+		});
 
 		test('compile_commands.json: analyzes the whole project', async () => {
 			const first = writeWorkFile('first.cpp');
@@ -1245,6 +1327,71 @@ suite('Analysis', function () {
 				// The flag is module state in the extension, make sure it does not leak into other tests
 				await runUntilPremiumFlag(() => openAndAnalyze(file), false);
 			}
+		});
+	});
+
+	suite('Scheduling', () => {
+		test('Files saved in a row never use the build directory at the same time', async () => {
+			process.env.FAKE_CPPCHECK_SLOW_MS = '800';
+			const first = writeWorkFile('slow-a.cpp');
+			const second = writeWorkFile('slow-b.cpp');
+			const project = path.join(workDir, 'compile_commands.json');
+			writeCompileCommands(project, [first, second]);
+			await setSetting('arguments', `--project=${project} --cppcheck-build-dir=${path.join(workDir, 'build')}`);
+			setReport([]);
+
+			await editAndSave(first);
+			await editAndSave(second);
+			await waitFor(() => invocations().length >= 2, 'both analyses to start');
+			await waitForAnalysesToSettle();
+			await quietPeriod();
+			assert.strictEqual(overlaps(), 0);
+		});
+
+		test('A burst of saves during an analysis ends up as one more analysis', async () => {
+			const file = writeWorkFile('slow.cpp');
+			setReport([]);
+			await openAndAnalyze(file);
+			const before = invocations().length;
+
+			process.env.FAKE_CPPCHECK_SLOW_MS = '1500';
+			for (let i = 0; i < 5; i++) {
+				await editAndSave(file);
+			}
+			await waitFor(() => invocations().length - before >= 2, 'the trailing analysis');
+			await waitForAnalysesToSettle();
+			await quietPeriod();
+
+			// The first save starts a run, the other four are coalesced into one run after it
+			assert.strictEqual(invocations().length - before, 2);
+		});
+
+		test('A slow analysis does not delay other files', async () => {
+			process.env.FAKE_CPPCHECK_SLOW_MS = '3000';
+			const slow = writeWorkFile('slow.cpp');
+			const fast = writeWorkFile('fast.cpp');
+			setReport([]);
+			await editAndSave(slow);
+			await waitFor(() => invocations().length > 0, 'the slow analysis to start');
+			setReport([{ id: 'nullPointer', severity: 'error', msg: 'Null pointer dereference', locations: [{ file: fast, line: 3 }] }]);
+
+			const started = Date.now();
+			const document = await editAndSave(fast);
+			await waitFor(() => cppcheckDiagnostics(document.uri).length === 1, 'the warning of the fast file');
+			assert.ok(Date.now() - started < 2500, 'the fast file had to wait for the slow one');
+		});
+
+		test('After a failed analysis later analyses still run', async () => {
+			const file = writeWorkFile('main.cpp');
+			setReport([{ id: 'nullPointer', severity: 'error', msg: 'Null pointer dereference', locations: [{ file, line: 3 }] }]);
+			const messages = captureMessages();
+			await setSetting('path', path.join(workDir, 'no-such-cppcheck'));
+			await editAndSave(file);
+			await waitFor(() => messages.error.some(m => m.includes('failed to start')), 'the analysis to fail');
+
+			await setSetting('path', fakeCppcheck);
+			const document = await openAndAnalyze(file);
+			await waitFor(() => cppcheckDiagnostics(document.uri).length === 1, 'one diagnostic');
 		});
 	});
 });
