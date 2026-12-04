@@ -6,16 +6,18 @@ import { resolvePath, findWorkspaceRoot, splitArgsAndResolvePaths } from './util
 import { DiagnosticStore } from './util/diagnosticStore';
 import { StatusBar } from './util/statusBar';
 import { CodeActionProvider } from './util/codeActions';
-import { ProjectFileStore, writeSuppressionToProjectFile, isFileInCompilationDatabase, getCompilationDatabasePath } from './util/files';
+import { ProjectFileStore, writeSuppressionToProjectFile, isFileInCompilationDatabase, getCompilationDatabasePath, getBuildDirectory } from './util/files';
 import { extractRelatedInformation, setUpDiagnostic, isCriticalWarning, decodeCppcheckEscapes } from './helpers/diagnosticHelpers';
 import { processArguments, SeverityNumber, parseSeverity, severityToNumber } from './helpers/settingsHelpers';
 import { getArguments } from './util/settingsFile';
 import { AnalysisScheduler } from './util/analysisScheduler';
 import { DocumentHashMemory, getDocumentSha1 } from './util/documentHash';
+import { BuildDirLocks } from './util/buildDirLocks';
 
 // Analyses of different files may run side by side, but never more than this many
 const MAX_PARALLEL_ANALYSES = 2;
 const scheduler = new AnalysisScheduler(MAX_PARALLEL_ANALYSES);
+const buildDirLocks = new BuildDirLocks();
 
 let projectFileStore: ProjectFileStore;
 let diagnosticStore: DiagnosticStore;
@@ -501,8 +503,6 @@ async function runCppcheckOnFileXML(
     commandPath: string,
     processedArgs: string,
 ): Promise<void> {
-    statusBar.setRunning(true);
-
     // Replace backslashes (used in paths in Windows environment)
     const filePath = document.fileName.replaceAll('\\', '/');
     
@@ -522,12 +522,13 @@ async function runCppcheckOnFileXML(
     if (usesPremiumCppcheck) {
         args.push('--premium=safety-off');
     }
-    
+
     let usingProjectFile = false;
+    let absoluteProjectFilePath: string | undefined;
     if (processedArgs.includes("--project=")) {
         const projectFileArgument = argsParsed.find((a) => a.includes('--project=')) ?? '';
         var projectFilePath = projectFileArgument.split('--project=')[1];
-        const absoluteProjectFilePath = resolvePath(projectFilePath);
+        absoluteProjectFilePath = resolvePath(projectFilePath);
         projectFileStore.setUri(vscode.Uri.file(absoluteProjectFilePath));
 
         var compilationDbPath;
@@ -541,7 +542,6 @@ async function runCppcheckOnFileXML(
             const inCompilationDb = await isFileInCompilationDatabase(compilationDbPath, document.fileName);
             if (!inCompilationDb) {
                 // Not a translation unit of the project (e.g. a header), nothing to analyze on its own
-                statusBar.setRunning(false);
                 return;
             }
         }
@@ -556,15 +556,17 @@ async function runCppcheckOnFileXML(
         args.push(filePath);
     }
 
-    // cppcheck reads the saved file, so only a clean document tells us what was analyzed. The hash is taken now:
-    // the file may change while cppcheck is running, and a trailing run must not mistake that for analyzed
-    const analyzedHash = getDocumentSha1(document);
-    const analyzedContentIsOnDisk = !document.isDirty;
-    diagnosticStore.resetFile(document.uri.toString());
-    documentHashMemory.forget(document);
-
+    // Two cppcheck processes must not use the same build directory at the same time. This waits for a full
+    // analysis, or the analysis of another file, that is using it
+    const release = await buildDirLocks.acquire(await getBuildDirectory(argsParsed, absoluteProjectFilePath));
     statusBar.setRunning(true);
     try {
+        // Done now that it is our turn: the warnings stay visible while we wait, and the file may have changed
+        const analyzedHash = getDocumentSha1(document);
+        const analyzedContentIsOnDisk = !document.isDirty;
+        diagnosticStore.resetFile(document.uri.toString());
+        documentHashMemory.forget(document);
+
         const { code, xml } = await runCppcheckProcess(commandPath, args);
         const errors = await parseCppcheckXml(xml);
         if (errors) {
@@ -665,6 +667,7 @@ async function runCppcheckOnFileXML(
         }
     } finally {
         statusBar.setRunning(false);
+        release();
     }
 }
 
@@ -700,9 +703,11 @@ async function runFullAnalysis(
         args.push('--premium=safety-off');
     }
 
+    // Waits for analyses of single files that use the same build directory, and keeps new ones from starting
+    const release = await buildDirLocks.acquire(await getBuildDirectory(argsParsed, projectFilePath));
     statusBar.setRunning(true);
     try {
-        // Clear existing diagnostics for all files
+        // Cleared now that it is our turn, so the warnings stay visible while we wait
         diagnosticStore.clearAll();
 
         const { xml } = await runCppcheckProcess(commandPath, args);
@@ -781,6 +786,7 @@ async function runFullAnalysis(
         }
     } finally {
         statusBar.setRunning(false);
+        release();
     }
 }
 
