@@ -273,7 +273,8 @@ While the analysis runs, the status bar shows **Cppcheck Running**. A full analy
 
 - All existing warnings are cleared before the full analysis starts.
 - The severity filter and hidden warning types apply to the results as usual.
-- The warnings stay in the Problems panel until the next full analysis, also for files that you never opened. Closing a file doesn't remove its warnings.
+- The warnings stay in the Problems panel until the next full analysis, also for files that you never opened.
+- When you open, switch to or save a file, that file is analysed again on its own and its warnings are replaced by the new results. Once a file has been analysed that way, closing it clears its warnings.
 - If a warning is in a file that VS Code can't open, it is skipped and an information message "Unable to find location of error [id]: …" is shown.
 
 ## Troubleshooting
