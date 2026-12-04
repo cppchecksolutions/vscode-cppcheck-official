@@ -2,7 +2,9 @@ import * as assert from 'assert';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import * as fs from 'fs';
 import { findWorkspaceRoot, looksLikePath, resolvePath } from '../util/path';
+import { getBuildDirectory } from '../util/files';
 
 suite('Path helpers', () => {
 	suite('looksLikePath', () => {
@@ -124,5 +126,73 @@ suite('Path helpers', () => {
 				assert.ok(path.isAbsolute(resolvePath(input)), `"${input}" did not resolve to an absolute path`);
 			}
 		});
+	});
+});
+
+suite('getBuildDirectory', () => {
+	let dir: string;
+	const normalized = (p: string) => process.platform === 'win32' ? path.normalize(p).toLowerCase() : path.normalize(p);
+
+	function writeProject(body: string, name = 'project.cppcheck') {
+		const file = path.join(dir, name);
+		fs.writeFileSync(file, `<?xml version="1.0"?>\n<project version="1">\n${body}\n</project>\n`);
+		return file;
+	}
+
+	setup(() => {
+		dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cppcheck-builddir-')));
+	});
+
+	teardown(() => {
+		fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+	});
+
+	test('The command line option is used', async () => {
+		const build = path.join(dir, 'build');
+		assert.strictEqual(await getBuildDirectory(['--enable=all', `--cppcheck-build-dir=${build}`]), normalized(build));
+	});
+
+	test('A quoted option value is unquoted', async () => {
+		const build = path.join(dir, 'build');
+		assert.strictEqual(await getBuildDirectory([`--cppcheck-build-dir="${build}"`]), normalized(build));
+	});
+
+	test('A relative option value is resolved against the workspace root, like cppcheck does', async () => {
+		assert.strictEqual(
+			await getBuildDirectory(['--cppcheck-build-dir=cppcheck-build']),
+			normalized(path.resolve(findWorkspaceRoot(), 'cppcheck-build'))
+		);
+	});
+
+	test('No build directory', async () => {
+		assert.strictEqual(await getBuildDirectory(['--enable=all']), undefined);
+		assert.strictEqual(await getBuildDirectory(['--cppcheck-build-dir=']), undefined);
+		assert.strictEqual(await getBuildDirectory(['--project=compile_commands.json'], path.join(dir, 'compile_commands.json')), undefined);
+	});
+
+	test('<builddir> of a .cppcheck project is resolved against the project file', async () => {
+		const project = writeProject('    <builddir>cppcheck-build</builddir>');
+		assert.strictEqual(await getBuildDirectory([`--project=${project}`], project), normalized(path.join(dir, 'cppcheck-build')));
+	});
+
+	test('Absolute <builddir>', async () => {
+		const build = path.join(dir, 'elsewhere');
+		const project = writeProject(`    <builddir>${build}</builddir>`);
+		assert.strictEqual(await getBuildDirectory([`--project=${project}`], project), normalized(build));
+	});
+
+	test('.cppcheck project without <builddir>, with broken XML, or missing', async () => {
+		const without = writeProject('    <paths><dir name="."/></paths>', 'a.cppcheck');
+		const broken = path.join(dir, 'b.cppcheck');
+		fs.writeFileSync(broken, '<project><builddir>build');
+		assert.strictEqual(await getBuildDirectory([], without), undefined);
+		assert.strictEqual(await getBuildDirectory([], broken), undefined);
+		assert.strictEqual(await getBuildDirectory([], path.join(dir, 'missing.cppcheck')), undefined);
+	});
+
+	test('The command line option wins over the project file', async () => {
+		const project = writeProject('    <builddir>from-project</builddir>');
+		const build = path.join(dir, 'from-option');
+		assert.strictEqual(await getBuildDirectory([`--cppcheck-build-dir=${build}`], project), normalized(build));
 	});
 });
