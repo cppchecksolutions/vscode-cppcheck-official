@@ -163,7 +163,6 @@ and `scripts/cppcheck-args.sh` prints `@(--project=build/compile_commands.json)`
 ```
 
 - The command runs in a shell, with the first workspace folder as its working directory.
-- If the command writes anything to stderr, it counts as failed and the analysis doesn't run.
 - `${workspaceFolder}` is a path variable for the options listed under [Paths](#paths). It isn't script syntax, so don't wrap a path in `@(…)`.
 
 ### Cppcheck Premium
@@ -273,7 +272,8 @@ While the analysis runs, the status bar shows **Cppcheck Running**. A full analy
 
 - All existing warnings are cleared before the full analysis starts.
 - The severity filter and hidden warning types apply to the results as usual.
-- The warnings stay in the Problems panel until the next full analysis, also for files that you never opened. Closing a file doesn't remove its warnings.
+- The warnings stay in the Problems panel until the next full analysis, also for files that you never opened.
+- When you open, switch to or save a file, that file is analysed again on its own and its warnings are replaced by the new results. Once a file has been analysed that way, closing it clears its warnings.
 - If a warning is in a file that VS Code can't open, it is skipped and an information message "Unable to find location of error [id]: …" is shown.
 
 ## Troubleshooting
@@ -296,7 +296,7 @@ This happens when a header file is open and the project file is `compile_command
 `cppcheck.json` isn't valid JSON, isn't a JSON object, or `arguments` isn't a string or an array of strings. Until the file is fixed, the extension uses the `cppcheck-official.arguments` setting instead (see [Shared Settings File](#shared-settings-file)).
 
 **Analysis stops working after adding an `@(…)` script**
-The script failed, wrote something to stderr, or its output didn't contain `@(…)`. In any of these cases the analysis doesn't run. Run the command in a terminal from the workspace folder and check its output (see [Generating arguments with a script](#generating-arguments-with-a-script)). The error is logged in the **Extension Host** log (Output panel).
+The script failed or its output didn't contain `@(…)`. In any of these cases the analysis doesn't run. Run the command in a terminal from the workspace folder and check its output (see [Generating arguments with a script](#generating-arguments-with-a-script)). The error is logged in the **Extension Host** log (Output panel).
 
 **Cppcheck Premium licence problems**
 Problems with the Premium licence are reported as [critical errors](#critical-errors), e.g. `premium-invalidLicense`, in the analysed file. Check your licence with the Cppcheck Premium documentation or contact Cppcheck Solutions.
