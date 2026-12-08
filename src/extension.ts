@@ -709,6 +709,7 @@ async function runFullAnalysis(
     try {
         // Cleared now that it is our turn, so the warnings stay visible while we wait
         diagnosticStore.clearAll();
+        documentHashMemory.forgetAll();
 
         const { xml } = await runCppcheckProcess(commandPath, args);
         const errors = await parseCppcheckXml(xml);

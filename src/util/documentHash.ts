@@ -19,4 +19,7 @@ export class DocumentHashMemory {
     forget(document: vscode.TextDocument) {
         this.hashes.delete(document.fileName);
     }
+    forgetAll() {
+        this.hashes.clear();
+    }
 }
