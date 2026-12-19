@@ -115,6 +115,31 @@ suite('Suspected bugs: writeSuppressionToProjectFile', () => {
 		assert.ok(text.includes('file="src/a&amp;b &quot;c&quot;.cpp"'), text);
 	});
 
+	for (const tag of ['<suppressions/>', '<suppressions />']) {
+		test('Expands ' + tag + ' in place', async () => {
+			const uri = writeProject(`<project>\n    ${tag}\n    <paths/>\n</project>\n`);
+			assert.ok(await writeSuppressionToProjectFile(uri, 'nullPointer', 'a.cpp'));
+			const text = fs.readFileSync(uri.fsPath, 'utf8');
+			assert.strictEqual(text.match(/<suppressions\b/g)?.length, 1);
+			assert.match(text, /<suppressions>\s*<suppression file="a\.cpp">nullPointer<\/suppression>\s*<\/suppressions>\s*<paths\/>/);
+		});
+	}
+
+	test('Ignores a self-closing example in a comment', async () => {
+		const uri = writeProject('<project>\n    <!-- <suppressions/> -->\n</project>');
+		assert.ok(await writeSuppressionToProjectFile(uri, 'uninitvar'));
+		const text = fs.readFileSync(uri.fsPath, 'utf8');
+		assert.ok(text.includes('<!-- <suppressions/> -->'));
+		assert.ok(text.includes('<suppression>uninitvar</suppression>'));
+	});
+
+	test('Adds suppressions to a single-line project', async () => {
+		const uri = writeProject('<project version="1"><paths/></project>');
+		assert.ok(await writeSuppressionToProjectFile(uri, 'uninitvar'));
+		const text = fs.readFileSync(uri.fsPath, 'utf8');
+		assert.match(text, /<paths\/>\s*<suppressions>\s*<suppression>uninitvar<\/suppression>\s*<\/suppressions>\s*<\/project>/);
+	});
+
 	test('Writing to broken project file returns false', async () => {
 		const uri = writeProject('not a project file');
 		const success = await writeSuppressionToProjectFile(uri, 'nullPointer');
