@@ -99,8 +99,8 @@ function runCppcheckProcess(commandPath: string, args: string[]): Promise<{ code
         const proc = cp.spawn(commandPath, args, { cwd: findWorkspaceRoot() });
         let xml = '';
         let out = '';
-        proc.stderr.on('data', d => xml += d.toString());
-        proc.stdout.on('data', d => out += d.toString());
+        proc.stderr.setEncoding('utf8').on('data', d => xml += d);
+        proc.stdout.setEncoding('utf8').on('data', d => out += d);
         // if spawn fails (e.g. ENOENT or permission denied)
         proc.on('error', err => {
             console.error('Failed to start cppcheck:', err);
