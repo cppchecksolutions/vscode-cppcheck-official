@@ -56,8 +56,6 @@ export async function writeSuppressionToProjectFile(projectFileUri : vscode.Uri,
     const document = await vscode.workspace.openTextDocument(projectFileUri);
     const text = document.getText();
     const edit = new vscode.WorkspaceEdit();
-    var textToInsert = '';
-    var positionToInsertAt = 0;
 
     // If file or symbolName is specified we set up that part of the suppression block
     let options = '';
@@ -68,46 +66,38 @@ export async function writeSuppressionToProjectFile(projectFileUri : vscode.Uri,
         options += ` symbolName="${escapeXml(symbolName)}"`;
     }
 
-    // Search for suppressions section
-    const match = /<suppressions\b[^>]*>([\s\S]*?)<\/suppressions>/m.exec(text);
-    // TODO: Currently, if project file has specified self-closing <suppressions/> block the extension will add an additional suppressions-block
-    if (match !== null) {
-        // match !== null -> Suppressions section exists
-        let closeIndex = text.indexOf("</suppressions>");
-        
-        if (closeIndex < 0) {
-            return false; 
-        }
-        // Determine indentation and construct the new suppression line
-        const endOfSuppressionsBlockLine = document.lineAt(document.positionAt(closeIndex).line);
-        const indentation = endOfSuppressionsBlockLine.text.match(/^\s*/)?.[0] ?? "    ";
-        const newSuppressionLine = `${indentation}<suppression${options}>${warningType}</suppression>\n${indentation}`;
-
-        // We splice in the new line just before the end of the suppressions block
-        textToInsert = newSuppressionLine;
-        positionToInsertAt = closeIndex;
+    const suppression = `<suppression${options}>${warningType}</suppression>`;
+    // Ignore example tags in comments without changing document offsets.
+    const markup = text.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/g, part => ' '.repeat(part.length));
+    const emptyBlock = /<suppressions\s*\/>/.exec(markup);
+    const match = /<suppressions\b[^>]*>[\s\S]*?<\/suppressions>/.exec(markup);
+    if (emptyBlock) {
+        const start = document.positionAt(emptyBlock.index);
+        const end = document.positionAt(emptyBlock.index + emptyBlock[0].length);
+        const indentation = document.lineAt(start.line).text.match(/^\s*/)?.[0] ?? "";
+        const block = `<suppressions>\n${indentation}    ${suppression}\n${indentation}</suppressions>`;
+        edit.replace(document.uri, new vscode.Range(start, end), block);
+    } else if (match) {
+        const closeIndex = match.index + match[0].length - "</suppressions>".length;
+        const position = document.positionAt(closeIndex);
+        const indentation = document.lineAt(position.line).text.match(/^\s*/)?.[0] ?? "    ";
+        edit.insert(document.uri, position, `${indentation}${suppression}\n${indentation}`);
     } else {
-        // match === null -> Suppressions section does not exist
-        const closeIndex = text.indexOf("</project>");
+        const closeIndex = markup.indexOf("</project>");
         if (closeIndex < 0) {
             return false;
         }
         // Determine indentation and construct the new suppressions block
-        const line = document.lineAt(document.positionAt(closeIndex).line - 1);
-        const indentation = line.text.match(/^\s*/)?.[0] ?? "    ";
-        const suppressionsBlock = `${indentation}<suppressions>\n${indentation}    <suppression${options}>${warningType}</suppression>\n${indentation}</suppressions>\n`;
+        const position = document.positionAt(closeIndex);
+        const indentation = position.line === 0
+            ? "    "
+            : document.lineAt(position.line - 1).text.match(/^\s*/)?.[0] ?? "    ";
+        const suppressionsBlock = `${indentation}<suppressions>\n${indentation}    ${suppression}\n${indentation}</suppressions>\n`;
 
         // Splice in the new suppressions block just before the end of the project-file
-        textToInsert = suppressionsBlock;
-        positionToInsertAt = closeIndex;
+        edit.insert(document.uri, position, position.line === 0 ? '\n' + suppressionsBlock : suppressionsBlock);
     }
 
-    // Apply edit to document
-    edit.insert(
-        document.uri,
-        document.positionAt(positionToInsertAt),
-        textToInsert
-    );
     const success = await vscode.workspace.applyEdit(edit);
     
     // Write file
