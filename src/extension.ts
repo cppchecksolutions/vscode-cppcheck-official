@@ -328,12 +328,16 @@ export async function activate(context: vscode.ExtensionContext) {
                     return;
                 }
 
+                const target = vscode.workspace.workspaceFolders?.length
+                    ? vscode.ConfigurationTarget.Workspace
+                    : vscode.ConfigurationTarget.Global;
+
                 await vscode.workspace
                     .getConfiguration("cppcheck-official")
                     .update(
                         "minSeverity",
                         selection.value,
-                        vscode.ConfigurationTarget.Workspace
+                        target
                     );
                     
                 // Clear diagnostics below severity level selected from the problems tab
