@@ -49,6 +49,7 @@ The extension analyses one C/C++ file at a time. Analysis runs when:
 - VS Code starts or a workspace folder is added. All open C/C++ files are then analysed.
 
 Analysis is skipped when:
+- The project uses a compilation database and the file has no entry in it. For example, a header may be skipped on its own but still produce warnings when a source file that includes it is analysed.
 - The file isn't a C or C++ file. The extension uses VS Code's language mode for this, so the file must be shown as `C` or `C++` in the status bar.
 - The file isn't visible in any editor.
 - The file content hasn't changed since the last successful analysis. The extension forgets the content when the file is closed, so reopening a file analyses it again.
@@ -288,9 +289,6 @@ The executable was found but couldn't be started, for example because it isn't e
 
 **"Cppcheck failed with code N (unknown error), Command: …"** or **"cppcheck: error: …, Command: …"**
 Cppcheck ran but reported an error, for example an unknown option or a project file it can't read. The message ends with the full command line. Run that command in a terminal from the workspace folder to reproduce the error and see cppcheck's full output.
-
-**"cppcheck: error: could not find any files matching the filter"**
-This happens when a header file is open and the project file is `compile_commands.json`. A compilation database only lists source files, so cppcheck can't analyse a header file on its own. This is a known issue ([#112](https://github.com/cppchecksolutions/vscode-cppcheck-official/issues/112)). Until it is fixed you can ignore the message. Warnings in the header file are still shown when you analyse a source file that includes it, or when you run a [full analysis](#full-analysis).
 
 **"Cppcheck: Failed to read …/cppcheck.json: …"**
 `cppcheck.json` isn't valid JSON, isn't a JSON object, or `arguments` isn't a string or an array of strings. Until the file is fixed, the extension uses the `cppcheck-official.arguments` setting instead (see [Shared Settings File](#shared-settings-file)).
