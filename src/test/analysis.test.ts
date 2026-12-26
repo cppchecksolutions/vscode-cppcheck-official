@@ -1281,6 +1281,8 @@ suite('Analysis', function () {
 			setReport([{ id: 'nullPointer', severity: 'error', msg: 'Null pointer dereference', locations: [{ file, line: 3 }] }]);
 			const document = await openAndAnalyze(file);
 			await waitFor(() => cppcheckDiagnostics(document.uri).length === 1, 'one diagnostic');
+			await quietPeriod();
+			await waitForAnalysesToSettle();
 			const calls = invocations().length;
 
 			await setSetting('enable', false);
