@@ -39,10 +39,14 @@ function isDocumentVisible(document: vscode.TextDocument): boolean {
 
 async function checkCppcheckAvailable(commandPath: string): Promise<boolean> {
     try {
-        const { stdout } = await execAsync(`"${commandPath}" --version`);
+        const { stdout } = await execAsync(`"${commandPath}" --version`, { timeout: 10000 });
         usesPremiumCppcheck = stdout.toLowerCase().includes('premium');
         return true;
     } catch {
+        vscode.window.showErrorMessage(
+            `Cppcheck: Could not find or run '${commandPath}'. ` +
+            `Please install cppcheck or set 'cppcheck-official.path' correctly.`
+        );
         return false;
     }
 }
@@ -88,13 +92,9 @@ async function analyzeDocument(document: vscode.TextDocument): Promise<void> {
     const processedArgs = await processArguments(getArguments(config));
     const cppcheckAvailable = await checkCppcheckAvailable(commandPath);
     if (!cppcheckAvailable) {
-        vscode.window.showErrorMessage(
-            `Cppcheck: Could not find or run '${commandPath}'. ` +
-            `Please install cppcheck or set 'cppcheck-official.path' correctly.`
-        );
         return;
     }
-    
+
     await runCppcheckOnFileXML(document, commandPath, processedArgs);
 
     diagnosticStore.applyMinSeverity(parseSeverity(config.get<string>("cppcheck-official.minSeverity", "info")));
@@ -395,10 +395,6 @@ export async function activate(context: vscode.ExtensionContext) {
 
                 const cppcheckAvailable = await checkCppcheckAvailable(commandPath);
                 if (!cppcheckAvailable) {
-                    vscode.window.showErrorMessage(
-                        `Cppcheck: Could not find or run '${commandPath}'. ` +
-                        `Please install cppcheck or set 'cppcheck-official.path' correctly.`
-                    );
                     return;
                 }
 
