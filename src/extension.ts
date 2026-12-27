@@ -15,7 +15,7 @@ import { AnalysisScheduler } from './util/analysisScheduler';
 import { DocumentHashMemory, getDocumentSha1 } from './util/documentHash';
 import { BuildDirLocks } from './util/buildDirLocks';
 
-const execAsync = promisify(cp.exec);
+const execFileAsync = promisify(cp.execFile);
 
 // Analyses of different files may run side by side, but never more than this many
 const MAX_PARALLEL_ANALYSES = 2;
@@ -39,7 +39,11 @@ function isDocumentVisible(document: vscode.TextDocument): boolean {
 
 async function checkCppcheckAvailable(commandPath: string): Promise<boolean> {
     try {
-        const { stdout } = await execAsync(`"${commandPath}" --version`, { timeout: 10000 });
+        // No shell, like cp.spawn in runCppcheckProcess: the path is used as it is
+        const { stdout } = await execFileAsync(commandPath, ['--version'], {
+            cwd: findWorkspaceRoot(),
+            timeout: 10000,
+        });
         usesPremiumCppcheck = stdout.toLowerCase().includes('premium');
         return true;
     } catch {
