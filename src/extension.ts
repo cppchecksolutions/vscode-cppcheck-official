@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as cp from 'child_process';
 import * as xml2js from 'xml2js';
+import { promisify } from 'util';
 
 import { resolvePath, findWorkspaceRoot, splitArgsAndResolvePaths } from './util/path';
 import { DiagnosticStore } from './util/diagnosticStore';
@@ -13,6 +14,8 @@ import { getArguments } from './util/settingsFile';
 import { AnalysisScheduler } from './util/analysisScheduler';
 import { DocumentHashMemory, getDocumentSha1 } from './util/documentHash';
 import { BuildDirLocks } from './util/buildDirLocks';
+
+const execFileAsync = promisify(cp.execFile);
 
 // Analyses of different files may run side by side, but never more than this many
 const MAX_PARALLEL_ANALYSES = 2;
@@ -34,17 +37,22 @@ function isDocumentVisible(document: vscode.TextDocument): boolean {
         editor.document.uri.toString().replaceAll('\\', '/') === document.uri.toString().replaceAll('\\', '/'));
 }
 
-function checkCppcheckAvailable(commandPath: string): void {
-    cp.exec(`"${commandPath}" --version`, (error, stdout) => {
-        if (error) {
-            vscode.window.showErrorMessage(
-                `Cppcheck: Could not find or run '${commandPath}'. ` +
-                `Please install cppcheck or set 'cppcheck-official.path' correctly.`
-            );
-            return;
-        }
+async function checkCppcheckAvailable(commandPath: string): Promise<boolean> {
+    try {
+        // No shell, like cp.spawn in runCppcheckProcess: the path is used as it is
+        const { stdout } = await execFileAsync(commandPath, ['--version'], {
+            cwd: findWorkspaceRoot(),
+            timeout: 30000,
+        });
         usesPremiumCppcheck = stdout.toLowerCase().includes('premium');
-    });
+        return true;
+    } catch {
+        vscode.window.showErrorMessage(
+            `Cppcheck: Could not find or run '${commandPath}'. ` +
+            `Please install cppcheck or set 'cppcheck-official.path' correctly.`
+        );
+        return false;
+    }
 }
 
 async function handleDocument(document: vscode.TextDocument): Promise<void> {
@@ -86,7 +94,11 @@ async function analyzeDocument(document: vscode.TextDocument): Promise<void> {
     }
 
     const processedArgs = await processArguments(getArguments(config));
-    checkCppcheckAvailable(commandPath);
+    const cppcheckAvailable = await checkCppcheckAvailable(commandPath);
+    if (!cppcheckAvailable) {
+        return;
+    }
+
     await runCppcheckOnFileXML(document, commandPath, processedArgs);
 
     diagnosticStore.applyMinSeverity(parseSeverity(config.get<string>("cppcheck-official.minSeverity", "info")));
@@ -385,7 +397,10 @@ export async function activate(context: vscode.ExtensionContext) {
                 var  args = getArguments(config);
                 const processedArgs = await processArguments(args);
 
-                checkCppcheckAvailable(commandPath);
+                const cppcheckAvailable = await checkCppcheckAvailable(commandPath);
+                if (!cppcheckAvailable) {
+                    return;
+                }
 
                 // A second request while a full analysis is running joins it instead of starting another one
                 if (!fullAnalysis) {

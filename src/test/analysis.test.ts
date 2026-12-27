@@ -641,13 +641,17 @@ suite('Analysis', function () {
 			assert.strictEqual(invocations().length, 0);
 		});
 
-		test('Fails with messages when cppcheck cannot be started', async () => {
+		test('Shows a message and does not run when cppcheck cannot be started', async () => {
 			await useCompileCommands();
 			const messages = captureMessages();
 			await setSetting('path', path.join(workDir, 'no-such-cppcheck'));
-			await assert.rejects(runFullAnalysis('-j1'));
-			await waitFor(() => messages.error.some(m => m.includes('Could not find or run')), 'the version check to fail');
-			assert.ok(messages.error.some(m => m.includes('failed to start')));
+
+			// The command finishes: there is nothing to analyse with
+			await runFullAnalysis('-j1');
+
+			assert.strictEqual(messages.error.length, 1);
+			assert.ok(messages.error[0].includes('Could not find or run'));
+			assert.strictEqual(invocations().length, 0);
 		});
 
 		test('Failing cppcheck: the message from stdout is shown together with the command', async () => {
@@ -1226,16 +1230,17 @@ suite('Analysis', function () {
 			assert.ok(messages.error[0].startsWith('Cppcheck failed with code 1 (unknown error), Command: '));
 		});
 
-		test('Missing executable: both the version check and the start fail', async () => {
-			// handleDocument rejects here, which the extension does not catch. VS Code logs it as an unhandled rejection.
+		test('Missing executable: the user is told and nothing is started', async () => {
 			const file = writeWorkFile('main.cpp');
 			const messages = captureMessages();
 			await setSetting('path', path.join(workDir, 'no-such-cppcheck'));
 			await editAndSave(file);
-			await waitFor(
-				() => messages.error.some(m => m.includes('Could not find or run')) && messages.error.some(m => m.includes('failed to start')),
-				'both error messages'
-			);
+			await waitFor(() => messages.error.some(m => m.includes('Could not find or run')), 'the message about the missing executable');
+			await quietPeriod();
+
+			// There can be more than one message: a failed run does not remember the file, so the next event checks again
+			assert.ok(messages.error.every(m => m.includes('Could not find or run')));
+			assert.strictEqual(invocations().length, 0);
 		});
 	});
 
@@ -1356,15 +1361,19 @@ suite('Analysis', function () {
 			await openAndAnalyze(file);
 			const before = invocations().length;
 
-			process.env.FAKE_CPPCHECK_SLOW_MS = '1500';
-			for (let i = 0; i < 5; i++) {
+			process.env.FAKE_CPPCHECK_SLOW_MS = '2000';
+			// The first save starts a run. Once cppcheck has been called, the content that run analyses is fixed
+			await editAndSave(file);
+			await waitFor(() => invocations().length - before >= 1, 'the first analysis to start');
+
+			// Changes while it is running are coalesced into one more run
+			for (let i = 0; i < 4; i++) {
 				await editAndSave(file);
 			}
 			await waitFor(() => invocations().length - before >= 2, 'the trailing analysis');
 			await waitForAnalysesToSettle();
 			await quietPeriod();
 
-			// The first save starts a run, the other four are coalesced into one run after it
 			assert.strictEqual(invocations().length - before, 2);
 		});
 
@@ -1389,7 +1398,8 @@ suite('Analysis', function () {
 			const messages = captureMessages();
 			await setSetting('path', path.join(workDir, 'no-such-cppcheck'));
 			await editAndSave(file);
-			await waitFor(() => messages.error.some(m => m.includes('failed to start')), 'the analysis to fail');
+			await waitFor(() => messages.error.some(m => m.includes('Could not find or run')), 'the analysis to fail');
+			await waitForAnalysesToSettle();
 
 			await setSetting('path', fakeCppcheck);
 			const document = await openAndAnalyze(file);
