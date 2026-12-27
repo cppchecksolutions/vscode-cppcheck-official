@@ -42,7 +42,7 @@ async function checkCppcheckAvailable(commandPath: string): Promise<boolean> {
         // No shell, like cp.spawn in runCppcheckProcess: the path is used as it is
         const { stdout } = await execFileAsync(commandPath, ['--version'], {
             cwd: findWorkspaceRoot(),
-            timeout: 10000,
+            timeout: 30000,
         });
         usesPremiumCppcheck = stdout.toLowerCase().includes('premium');
         return true;
