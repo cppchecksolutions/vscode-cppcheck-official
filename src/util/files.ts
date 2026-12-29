@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as path from "path";
 import * as fs from 'fs';
 import * as xml2js from 'xml2js';
-import { findWorkspaceRoot, resolvePath } from './path';
+import { findWorkspaceRoot } from './path';
 
 export class ProjectFileStore {
     private projectFileUri : vscode.Uri | undefined;
@@ -168,7 +168,7 @@ export async function getBuildDirectory(args: string[], absoluteProjectFilePath?
     let directory: string | undefined;
     if (option !== undefined) {
         const value = option.slice(BUILD_DIR_OPTION.length).replace(/^"(.*)"$/, '$1');
-        directory = value ? resolvePath(value) : undefined;
+        directory = value || undefined;
     } else if (absoluteProjectFilePath?.endsWith('.cppcheck')) {
         directory = await getProjectFilePath(absoluteProjectFilePath, 'builddir');
     }

@@ -10,12 +10,35 @@ const pathVariableArgs = [
     '--rule-file',
 ];
 
+// Options whose value is always a path, also when it looks like a plain name such as "build". The value follows the
+// option directly: "--cppcheck-build-dir=<dir>" and "-I<dir>" (-I has no "=")
+const alwaysPathArgs = ['--cppcheck-build-dir=', '-I'];
+
+// "-I <dir>": the directory can also be the next argument
+const separateValueArgs = ['-I'];
+
 export function splitArgsAndResolvePaths(args: string): Array<string> {
     // Separate arguments by spaces unless they are within double quotes
-    const parsedArgs = args.match(/(?:[^\s"]+|"[^"]*")+/g) ?? [];
+    const parsedArgs = (args.match(/(?:[^\s"]+|"[^"]*")+/g) ?? []).map((arg) => arg.replaceAll('"', ""));
 
-    return parsedArgs.map((arg) => {
-        const cleanedArg = arg.replaceAll('"', "");
+    const result: string[] = [];
+    for (let i = 0; i < parsedArgs.length; i++) {
+        const cleanedArg = parsedArgs[i];
+
+        // "-I <dir>": the directory is the next argument, unless that one is an option
+        const next = parsedArgs[i + 1];
+        if (separateValueArgs.includes(cleanedArg) && next !== undefined && !next.startsWith('-')) {
+            result.push(cleanedArg, resolvePath(next));
+            i++;
+            continue;
+        }
+
+        const pathOption = alwaysPathArgs.find((o) => cleanedArg.startsWith(o) && cleanedArg.length > o.length);
+        if (pathOption) {
+            result.push(pathOption + resolvePath(cleanedArg.slice(pathOption.length)));
+            continue;
+        }
+
         const isPathArgument = pathVariableArgs.some((a) =>
             cleanedArg.startsWith(a)
         );
@@ -23,11 +46,13 @@ export function splitArgsAndResolvePaths(args: string): Array<string> {
         // Some arguments, such as addon, may be either a path or the name of a built-in addon.
         if (isPathArgument && looksLikePath(cleanedArg)) {
             const splitArg = cleanedArg.split("=");
-            return `${splitArg[0]}=${resolvePath(splitArg.slice(1).join("="))}`;
+            result.push(`${splitArg[0]}=${resolvePath(splitArg.slice(1).join("="))}`);
+            continue;
         }
 
-        return cleanedArg;
-    });
+        result.push(cleanedArg);
+    }
+    return result;
 }
 
 export function looksLikePath(arg: string): boolean {

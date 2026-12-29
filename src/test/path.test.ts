@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import * as fs from 'fs';
-import { findWorkspaceRoot, looksLikePath, resolvePath } from '../util/path';
+import { findWorkspaceRoot, looksLikePath, resolvePath, splitArgsAndResolvePaths } from '../util/path';
 import { getBuildDirectory } from '../util/files';
 
 suite('Path helpers', () => {
@@ -158,8 +158,10 @@ suite('getBuildDirectory', () => {
 	});
 
 	test('A relative option value is resolved against the workspace root, like cppcheck does', async () => {
+		// getBuildDirectory takes the arguments as cppcheck gets them, so the resolving happens before it
+		const args = splitArgsAndResolvePaths('--cppcheck-build-dir=cppcheck-build');
 		assert.strictEqual(
-			await getBuildDirectory(['--cppcheck-build-dir=cppcheck-build']),
+			await getBuildDirectory(args),
 			normalized(path.resolve(findWorkspaceRoot(), 'cppcheck-build'))
 		);
 	});
