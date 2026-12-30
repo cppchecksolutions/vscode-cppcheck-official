@@ -93,7 +93,14 @@ async function analyzeDocument(document: vscode.TextDocument): Promise<void> {
         return;
     }
 
-    const processedArgs = await processArguments(getArguments(config));
+    let processedArgs;
+    try {
+        processedArgs = await processArguments(getArguments(config));
+    } catch (err) {
+        vscode.window.showErrorMessage(`Cppcheck failed to start: ${err}`);
+        return;
+    }
+
     const cppcheckAvailable = await checkCppcheckAvailable(commandPath);
     if (!cppcheckAvailable) {
         return;
@@ -394,8 +401,13 @@ export async function activate(context: vscode.ExtensionContext) {
                 const userPath = config.get<string>("cppcheck-official.path")?.trim() || "";
                 const commandPath = userPath ? resolvePath(userPath) : "cppcheck";
 
-                var  args = getArguments(config);
-                const processedArgs = await processArguments(args);
+                let processedArgs;
+                try {
+                    processedArgs = await processArguments(getArguments(config));
+                } catch (err) {
+                    vscode.window.showErrorMessage(`Cppcheck failed to start: ${err}`);
+                    return;
+                }
 
                 const cppcheckAvailable = await checkCppcheckAvailable(commandPath);
                 if (!cppcheckAvailable) {

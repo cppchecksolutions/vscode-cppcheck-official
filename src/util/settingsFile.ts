@@ -69,8 +69,8 @@ export function getArguments(config: vscode.WorkspaceConfiguration, workspaceRoo
     if (typeof args === 'string'
         || (Array.isArray(args)
         && args.every((a: unknown) => typeof a === 'string'))) {
-        return args;
-    }  else {
-        vscode.window.showErrorMessage('"arguments" must be a string or an array of strings');
+            return args;
+        }  else {
+        throw new Error('"arguments" must be a string or an array of strings');
     }
 }
