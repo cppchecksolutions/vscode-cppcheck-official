@@ -15,11 +15,11 @@ export type RawArguments = string | string[];
 
 // Splits the text between the brackets of a list into arguments. Arguments are separated by commas and spaces,
 // except inside double quotes and inside @(...). Backslashes are ordinary characters, so a Windows path such as
-// C:\tools\new is kept as written, with one exception, like on the Windows command line: backslashes directly
-// before a double quote. 2n backslashes are n backslashes and a quote that starts or ends a quoted part, and
-// 2n+1 backslashes are n backslashes and a literal quote character.
-// Without quoteEscapes every backslash is an ordinary character.
-function scanArgumentList(text: string, quoteEscapes: boolean): { items: string[]; unterminated: boolean } {
+// C:\tools\new is kept as written. The one exception is a backslash directly before a double quote:
+//  - \" is a literal quote character, as in -DSTR=\"a b\"
+//  - but inside quotes, \" followed by a comma, a space or the end closes the quoted part and the backslash
+//    belongs to the item, as in "C:\inc\"
+function parseArgumentItems(text: string): string[] {
     const items: string[] = [];
     let current = '';
     let hasItem = false;
@@ -27,24 +27,16 @@ function scanArgumentList(text: string, quoteEscapes: boolean): { items: string[
     for (let i = 0; i < text.length; i++) {
         const char = text[i];
 
-        if (char === '\\' && quoteEscapes) {
-            let run = 1;
-            while (text[i + run] === '\\') {
-                run++;
-            }
+        if (char === '\\' && text[i + 1] === '"') {
+            const after = text[i + 2];
+            const closesQuotedPart = inQuotes && (after === undefined || after === ',' || /\s/.test(after));
             hasItem = true;
-            if (text[i + run] === '"') {
-                current += '\\'.repeat(Math.floor(run / 2));
-                if (run % 2 === 1) {
-                    current += '"';
-                    i += run;       // the backslashes and the escaped quote
-                } else {
-                    i += run - 1;   // the backslashes, the quote itself is handled in the next round
-                }
-            } else {
-                current += '\\'.repeat(run);
-                i += run - 1;
+            if (closesQuotedPart) {
+                current += '\\';    // the quote itself is handled in the next round
+                continue;
             }
+            current += '"';
+            i++;                    // the backslash and the escaped quote
             continue;
         }
 
@@ -78,23 +70,17 @@ function scanArgumentList(text: string, quoteEscapes: boolean): { items: string[
     if (hasItem) {
         items.push(current);
     }
-    return { items, unterminated: inQuotes };
+    return items;
 }
 
 // A list written as text: ["--enable=style,warning", "--suppress=a b:c.c", "-DSTR=\"a b\""].
-// Returns undefined if the text is not a list. This is not JSON, see scanArgumentList for the rules
+// Returns undefined if the text is not a list. This is not JSON, see parseArgumentItems for the rules
 export function parseArgumentList(text: string): string[] | undefined {
     const trimmed = text.trim();
     if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
         return undefined;
     }
-    const inner = trimmed.slice(1, -1);
-    const withEscapes = scanArgumentList(inner, true);
-    if (!withEscapes.unterminated) {
-        return withEscapes.items;
-    }
-    // A quote that is never closed. Most likely a backslash at the end of a quoted Windows path, like "C:\include\"
-    return scanArgumentList(inner, false).items;
+    return parseArgumentItems(trimmed.slice(1, -1));
 }
 
 // An argument that contains @(command) runs the command and uses its output, which is expected to be wrapped in @()
