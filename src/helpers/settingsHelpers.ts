@@ -16,27 +16,36 @@ export type RawArguments = string | string[];
 // Splits the text between the brackets of a list into arguments. Arguments are separated by commas and spaces,
 // except inside double quotes and inside @(...). Backslashes are ordinary characters, so a Windows path such as
 // C:\tools\new is kept as written. The one exception is a backslash directly before a double quote:
-//  - \" is a literal quote character, as in -DSTR=\"a b\"
-//  - but inside quotes, \" followed by a comma, a space or the end closes the quoted part and the backslash
-//    belongs to the item, as in "C:\inc\"
+//  - \" is a literal quote character, as in -DSTR=\"a b\". Inside quotes they come in pairs, the second one
+//    ends the quoted value that the first one started, whatever follows it: "-DMSG=\"a\" \"b\""
+//  - but inside quotes, a \" that does not end such a pair and is followed by a comma, a space or the end closes
+//    the quoted part, and the backslash belongs to the item, as in "C:\inc\"
 function parseArgumentItems(text: string): string[] {
     const items: string[] = [];
     let current = '';
     let hasItem = false;
     let inQuotes = false;
+    // Inside quotes: an escaped quote has been seen that starts a quoted value and waits for the \" that ends it
+    let escapedQuoteOpen = false;
     for (let i = 0; i < text.length; i++) {
         const char = text[i];
 
         if (char === '\\' && text[i + 1] === '"') {
-            const after = text[i + 2];
-            const closesQuotedPart = inQuotes && (after === undefined || after === ',' || /\s/.test(after));
             hasItem = true;
-            if (closesQuotedPart) {
-                current += '\\';    // the quote itself is handled in the next round
-                continue;
+            if (inQuotes && !escapedQuoteOpen) {
+                const after = text[i + 2];
+                if (after === undefined || after === ',' || /\s/.test(after)) {
+                    // Ends the quoted part. The quote itself is handled in the next round
+                    current += '\\';
+                    continue;
+                }
             }
+            // A literal quote. Inside quotes the first one of a pair starts a quoted value, the second ends it
             current += '"';
-            i++;                    // the backslash and the escaped quote
+            i++;
+            if (inQuotes) {
+                escapedQuoteOpen = !escapedQuoteOpen;
+            }
             continue;
         }
 
@@ -53,6 +62,7 @@ function parseArgumentItems(text: string): string[] {
 
         if (char === '"') {
             inQuotes = !inQuotes;
+            escapedQuoteOpen = false;
             hasItem = true;
             continue;
         }
