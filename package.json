@@ -73,7 +73,8 @@
             "markdownDescription": "Path to the cppcheck executable, e.g. `C:\\Program Files\\Cppcheck\\cppcheck.exe` on Windows or `/usr/bin/cppcheck` on Linux and macOS. If empty, `cppcheck` from the system PATH is used.\n\nSupports `${workspaceFolder}`, `~`, `./` and `../`, e.g. `${workspaceFolder}/tools/cppcheck`. Other relative paths are relative to the workspace folder. See [Paths](https://github.com/cppchecksolutions/vscode-cppcheck-official#paths).\n\n[Browse...](command:cppcheck-official.browsePath) to select the executable and save it in the user settings."
           },
           "cppcheck-official.arguments": {
-            "type": "string",
+            "type": ["string", "array"],
+            "items": { "type": "string" },
             "default": "",
             "markdownDescription": "Additional command line arguments for cppcheck, separated by spaces, e.g. `--project=build/compile_commands.json --suppress=missingInclude`.\n\nThe extension always adds `--enable=all --inline-suppr --xml`, and some flags depending on whether a project file is used. See [The command line the extension runs](https://github.com/cppchecksolutions/vscode-cppcheck-official#the-command-line-the-extension-runs).\n\nOverridden by `arguments` in `cppcheck.json` in the root of the workspace folder, if present. See [Configuration](https://github.com/cppchecksolutions/vscode-cppcheck-official#configuration).\n\nFor the available arguments, see the Cppcheck manual ([open source](https://cppcheck.sourceforge.io/manual.pdf#page=4) / [Premium](https://files.cppchecksolutions.com/manual.pdf#page=4))."
           }
