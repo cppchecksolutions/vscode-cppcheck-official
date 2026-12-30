@@ -13,23 +13,13 @@ import { tokenizeArguments } from '../util/path';
 // into arguments, or a list in which every item is one argument
 export type RawArguments = string | string[];
 
-// A list written as text: ["--enable=style,warning", "--suppress=a b:c.c"]. Returns undefined if the text is not a list
 export function parseArgumentList(text: string): string[] | undefined {
     const trimmed = text.trim();
     if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
         return undefined;
     }
-    try {
-        const parsed: unknown = JSON.parse(trimmed);
-        if (Array.isArray(parsed) && parsed.every(item => typeof item === 'string')) {
-            // Every item is one argument, also if it contains spaces, commas or brackets
-            return parsed;
-        }
-    } catch {
-        // Not valid JSON: [--enable=all, --inline-suppr] or a Windows path with backslashes
-    }
-    // Lenient form: items separated by commas. A comma inside quotes belongs to the item. An item is split on
-    // spaces like a string, so a value with a space has to be quoted or written as JSON
+    // Items are separated by commas, but a comma inside quotes belongs to the item. Every item is split on spaces
+    // like a string, so a value that contains a space has to be quoted
     return (trimmed.slice(1, -1).match(/(?:[^,"]+|"[^"]*")+/g) ?? []).flatMap(item => tokenizeArguments(item));
 }
 

@@ -544,10 +544,9 @@ async function runCppcheckOnFileXML(
 
     let usingProjectFile = false;
     let absoluteProjectFilePath: string | undefined;
-    const projectFileArgument = argsParsed.find((a) => a.startsWith('--project='));
+    const projectFileArgument = argsParsed.find((a) => a.includes('--project='));
 
     if (projectFileArgument !== undefined) {
-        const projectFileArgument = argsParsed.find((a) => a.includes('--project=')) ?? '';
         var projectFilePath = projectFileArgument.split('--project=')[1];
         absoluteProjectFilePath = resolvePath(projectFilePath);
         projectFileStore.setUri(vscode.Uri.file(absoluteProjectFilePath));
@@ -702,7 +701,7 @@ async function runFullAnalysis(
     
     // Resolve paths for arguments where applicable
     const argsParsed = resolveArgs(processedArgs);
-    const projectFileArgument = argsParsed.find((a) => a.includes('--project=')) ?? '';
+    const projectFileArgument = argsParsed.find((a) => a.includes('--project='));
 
     if (projectFileArgument === undefined) {
         throw new Error("Full analysis called without specified project file!");
