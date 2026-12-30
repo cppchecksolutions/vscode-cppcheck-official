@@ -3,7 +3,7 @@ import * as cp from 'child_process';
 import * as xml2js from 'xml2js';
 import { promisify } from 'util';
 
-import { resolvePath, findWorkspaceRoot, splitArgsAndResolvePaths } from './util/path';
+import { resolvePath, findWorkspaceRoot, resolveArgs } from './util/path';
 import { DiagnosticStore } from './util/diagnosticStore';
 import { StatusBar } from './util/statusBar';
 import { CodeActionProvider } from './util/codeActions';
@@ -93,7 +93,14 @@ async function analyzeDocument(document: vscode.TextDocument): Promise<void> {
         return;
     }
 
-    const processedArgs = await processArguments(getArguments(config));
+    let processedArgs;
+    try {
+        processedArgs = await processArguments(getArguments(config));
+    } catch (err) {
+        vscode.window.showErrorMessage(`Cppcheck failed to start: ${err}`);
+        return;
+    }
+
     const cppcheckAvailable = await checkCppcheckAvailable(commandPath);
     if (!cppcheckAvailable) {
         return;
@@ -394,8 +401,13 @@ export async function activate(context: vscode.ExtensionContext) {
                 const userPath = config.get<string>("cppcheck-official.path")?.trim() || "";
                 const commandPath = userPath ? resolvePath(userPath) : "cppcheck";
 
-                var  args = getArguments(config);
-                const processedArgs = await processArguments(args);
+                let processedArgs;
+                try {
+                    processedArgs = await processArguments(getArguments(config));
+                } catch (err) {
+                    vscode.window.showErrorMessage(`Cppcheck failed to start: ${err}`);
+                    return;
+                }
 
                 const cppcheckAvailable = await checkCppcheckAvailable(commandPath);
                 if (!cppcheckAvailable) {
@@ -520,7 +532,7 @@ export async function activate(context: vscode.ExtensionContext) {
 async function runCppcheckOnFileXML(
     document: vscode.TextDocument,
     commandPath: string,
-    processedArgs: string,
+    processedArgs: string[],
 ): Promise<void> {
     // Replace backslashes (used in paths in Windows environment)
     const filePath = document.fileName.replaceAll('\\', '/');
@@ -529,7 +541,7 @@ async function runCppcheckOnFileXML(
     const minSevNum = SeverityNumber.Info;
 
     // Resolve paths for arguments where applicable
-    const argsParsed = splitArgsAndResolvePaths(processedArgs);
+    const argsParsed = resolveArgs(processedArgs);
     
     const args = [
         '--enable=all',
@@ -544,8 +556,9 @@ async function runCppcheckOnFileXML(
 
     let usingProjectFile = false;
     let absoluteProjectFilePath: string | undefined;
-    if (processedArgs.includes("--project=")) {
-        const projectFileArgument = argsParsed.find((a) => a.includes('--project=')) ?? '';
+    const projectFileArgument = argsParsed.find((a) => a.includes('--project='));
+
+    if (projectFileArgument !== undefined) {
         var projectFilePath = projectFileArgument.split('--project=')[1];
         absoluteProjectFilePath = resolvePath(projectFilePath);
         projectFileStore.setUri(vscode.Uri.file(absoluteProjectFilePath));
@@ -692,20 +705,20 @@ async function runCppcheckOnFileXML(
 
 async function runFullAnalysis(
     commandPath: string,
-    processedArgs: string,
+    processedArgs: string[],
     threadsOption: string,
 ): Promise<void> {
-    if (!processedArgs.includes("--project=")) {
+    // We always call cppcheck with severity level info, and then filter warnings when displaying them
+    const minSevNum = SeverityNumber.Info;
+    
+    // Resolve paths for arguments where applicable
+    const argsParsed = resolveArgs(processedArgs);
+    const projectFileArgument = argsParsed.find((a) => a.includes('--project='));
+
+    if (projectFileArgument === undefined) {
         throw new Error("Full analysis called without specified project file!");
     }
 
-    // We always call cppcheck with severity level info, and then filter warnings when displaying them
-    const minSevNum = SeverityNumber.Info;
-
-    // Resolve paths for arguments where applicable
-    const argsParsed = splitArgsAndResolvePaths(processedArgs);
-
-    const projectFileArgument = argsParsed.find((a) => a.includes('--project=')) ?? '';
     var projectFilePath = projectFileArgument.split('--project=')[1];
     projectFileStore.clear();
     projectFileStore.setUri(vscode.Uri.file(projectFilePath));

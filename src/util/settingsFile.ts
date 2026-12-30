@@ -8,7 +8,7 @@ import { findWorkspaceRoot } from './path';
 export const settingsFileName = 'cppcheck.json';
 
 interface SettingsFile {
-    arguments?: string;
+    arguments?: string | string[];
 }
 
 // Remember the last reported error so that the user is not spammed with the same message on every analysis
@@ -37,7 +37,8 @@ function readSettingsFile(workspaceRoot: string): SettingsFile | undefined {
             if (typeof content.arguments === 'string') {
                 settings.arguments = content.arguments;
             } else if (Array.isArray(content.arguments) && content.arguments.every((a: unknown) => typeof a === 'string')) {
-                settings.arguments = content.arguments.join(' ');
+                // Every item stays one argument, joining them would split an item with spaces in it again
+                settings.arguments = [...content.arguments];
             } else {
                 throw new Error('"arguments" must be a string or an array of strings');
             }
@@ -55,10 +56,21 @@ function readSettingsFile(workspaceRoot: string): SettingsFile | undefined {
 }
 
 // Get cppcheck arguments, from the settings file if it specifies them, otherwise from the VS Code settings
-export function getArguments(config: vscode.WorkspaceConfiguration, workspaceRoot: string = findWorkspaceRoot()): string {
+export function getArguments(config: vscode.WorkspaceConfiguration, workspaceRoot: string = findWorkspaceRoot()): string | string[] {
+    let args : string | string[] = [];
     const settings = readSettingsFile(workspaceRoot);
     if (settings?.arguments !== undefined) {
-        return settings.arguments;
+        args = settings.arguments;
+    } else {
+        args = config.get<string>("cppcheck-official.arguments", "");
     }
-    return config.get<string>("cppcheck-official.arguments", "");
+    
+    // Arguments may be given either as a string or as an array of strings
+    if (typeof args === 'string'
+        || (Array.isArray(args)
+        && args.every((a: unknown) => typeof a === 'string'))) {
+            return args;
+        }  else {
+        throw new Error('"arguments" must be a string or an array of strings');
+    }
 }

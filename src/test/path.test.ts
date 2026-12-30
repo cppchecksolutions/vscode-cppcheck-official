@@ -5,6 +5,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import { findWorkspaceRoot, looksLikePath, resolvePath, splitArgsAndResolvePaths } from '../util/path';
 import { getBuildDirectory } from '../util/files';
+import { parseArgumentList } from '../helpers/settingsHelpers';
 
 suite('Path helpers', () => {
 	suite('looksLikePath', () => {
@@ -196,5 +197,24 @@ suite('getBuildDirectory', () => {
 		const project = writeProject('    <builddir>from-project</builddir>');
 		const build = path.join(dir, 'from-option');
 		assert.strictEqual(await getBuildDirectory([`--cppcheck-build-dir=${build}`], project), normalized(build));
+	});
+
+	test('Quoted Windows paths that end in a backslash keep it, one or several', () => {
+		assert.deepStrictEqual(parseArgumentList('["-IC:\\inc\\"]'), ['-IC:\\inc\\']);
+		assert.deepStrictEqual(parseArgumentList('["-IC:\\inc\\", "-IC:\\lib\\"]'), ['-IC:\\inc\\', '-IC:\\lib\\']);
+		// Items separated by spaces, which has always worked
+		assert.deepStrictEqual(parseArgumentList('["-IC:\\inc\\" "-IC:\\lib\\"]'), ['-IC:\\inc\\', '-IC:\\lib\\']);
+		assert.deepStrictEqual(
+			parseArgumentList('["-IC:\\inc\\", "-IC:\\lib\\", --inline-suppr]'),
+			['-IC:\\inc\\', '-IC:\\lib\\', '--inline-suppr']
+		);
+		// A quote that starts in the middle of an item
+		assert.deepStrictEqual(parseArgumentList('[-I"C:\\my inc\\"]'), ['-IC:\\my inc\\']);
+		// Without quotes
+		assert.deepStrictEqual(parseArgumentList('[-IC:\\inc\\, -IC:\\lib\\]'), ['-IC:\\inc\\', '-IC:\\lib\\']);
+	});
+
+	test('A path that ends in a backslash together with an escaped quote', () => {
+		assert.deepStrictEqual(parseArgumentList(String.raw`["-IC:\inc\", "-DX=\"1\""]`.replace('\\inc\\"', '\\inc\\\\"').replace('\\\\"', '\\"')), ['-IC:\\inc\\', '-DX="1"']);
 	});
 });

@@ -41,31 +41,31 @@ suite('Script arguments', function () {
 
 	suite('processArguments', () => {
 		test('Arguments without a script are returned unchanged', async () => {
-			assert.strictEqual(await processArguments('--enable=all --inline-suppr'), '--enable=all --inline-suppr');
+			assert.deepStrictEqual(await processArguments('--enable=all --inline-suppr'), ['--enable=all', '--inline-suppr']);
 		});
 
 		test('Script output replaces the script placeholder between other arguments', async () => {
 			const command = printing('@(--std=c++17 -DFOO)\n');
-			assert.strictEqual(
+			assert.deepStrictEqual(
 				await processArguments(`--enable=all @(${command}) --inline-suppr`),
-				'--enable=all --std=c++17 -DFOO --inline-suppr'
+				['--enable=all', '--std=c++17', '-DFOO', '--inline-suppr']
 			);
 		});
 
 		test('Script placeholder at the start and at the end', async () => {
 			const command = printing('@(--std=c++17)');
-			assert.strictEqual(await processArguments(`@(${command}) --inline-suppr`), '--std=c++17 --inline-suppr');
-			assert.strictEqual(await processArguments(`--inline-suppr @(${command})`), '--inline-suppr --std=c++17');
+			assert.deepStrictEqual(await processArguments(`@(${command}) --inline-suppr`), ['--std=c++17', '--inline-suppr']);
+			assert.deepStrictEqual(await processArguments(`--inline-suppr @(${command})`), ['--inline-suppr', '--std=c++17']);
 		});
 
 		test('Only the wrapped part of the script output is used', async () => {
 			const command = printing('Generating arguments...\n@(--std=c++17)\nDone\n');
-			assert.strictEqual(await processArguments(`--enable=all @(${command})`), '--enable=all --std=c++17');
+			assert.deepStrictEqual(await processArguments(`--enable=all @(${command})`), ['--enable=all', '--std=c++17']);
 		});
 
 		test('Array syntax is converted to space separated arguments', async () => {
 			const result = await processArguments('[--enable=all, --inline-suppr]');
-			assert.deepStrictEqual(result.split(/\s+/).filter(Boolean), ['--enable=all', '--inline-suppr']);
+			assert.deepStrictEqual(result.filter(Boolean), ['--enable=all', '--inline-suppr']);
 		});
 
 		test('Script output that is not wrapped in @() is rejected', async () => {

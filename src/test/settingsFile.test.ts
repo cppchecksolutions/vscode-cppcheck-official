@@ -49,7 +49,7 @@ suite('Settings file', () => {
 
 	test('Arguments as array', () => {
 		writeSettingsFile('{"arguments": ["--enable=style", "--project=build/compile_commands.json"]}');
-		assert.strictEqual(getArguments(config, workspaceRoot), '--enable=style --project=build/compile_commands.json');
+		assert.deepStrictEqual(getArguments(config, workspaceRoot), ['--enable=style', '--project=build/compile_commands.json']);
 		assert.deepStrictEqual(errorMessages, []);
 	});
 

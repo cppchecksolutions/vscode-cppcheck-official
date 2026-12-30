@@ -7,24 +7,123 @@ export enum SeverityNumber {
     Error = 2
 }
 
-export async function processArguments(args : string) {
-    // If user enter arguments as array we parse them into space separated string format
-    if (args.startsWith("[") && args.endsWith("]")) {
-        args = args.replaceAll("[", "").replaceAll("]", "").replaceAll(",", " ");
+import { tokenizeArguments } from '../util/path';
+
+// The arguments setting as it comes from VS Code or from cppcheck.json: a string that still has to be split
+// into arguments, or a list in which every item is one argument
+export type RawArguments = string | string[];
+
+// Splits the text between the brackets of a list into arguments. Arguments are separated by commas and spaces,
+// except inside double quotes and inside @(...). Backslashes are ordinary characters, so a Windows path such as
+// C:\tools\new is kept as written. The one exception is a backslash directly before a double quote:
+//  - \" is a literal quote character, as in -DSTR=\"a b\". Inside quotes they come in pairs, the second one
+//    ends the quoted value that the first one started, whatever follows it: "-DMSG=\"a\" \"b\""
+//  - but inside quotes, a \" that does not end such a pair and is followed by a comma, a space or the end closes
+//    the quoted part, and the backslash belongs to the item, as in "C:\inc\"
+function parseArgumentItems(text: string): string[] {
+    const items: string[] = [];
+    let current = '';
+    let hasItem = false;
+    let inQuotes = false;
+    // Inside quotes: an escaped quote has been seen that starts a quoted value and waits for the \" that ends it
+    let escapedQuoteOpen = false;
+    for (let i = 0; i < text.length; i++) {
+        const char = text[i];
+
+        if (char === '\\' && text[i + 1] === '"') {
+            hasItem = true;
+            if (inQuotes && !escapedQuoteOpen) {
+                const after = text[i + 2];
+                if (after === undefined || after === ',' || /\s/.test(after)) {
+                    // Ends the quoted part. The quote itself is handled in the next round
+                    current += '\\';
+                    continue;
+                }
+            }
+            // A literal quote. Inside quotes the first one of a pair starts a quoted value, the second ends it
+            current += '"';
+            i++;
+            if (inQuotes) {
+                escapedQuoteOpen = !escapedQuoteOpen;
+            }
+            continue;
+        }
+
+        // A script is not split at its spaces, it is run later by processArguments
+        if (!inQuotes && text.startsWith('@(', i)) {
+            const end = text.indexOf(')', i);
+            if (end !== -1) {
+                current += text.slice(i, end + 1);
+                hasItem = true;
+                i = end;
+                continue;
+            }
+        }
+
+        if (char === '"') {
+            inQuotes = !inQuotes;
+            escapedQuoteOpen = false;
+            hasItem = true;
+            continue;
+        }
+        if (!inQuotes && (char === ',' || /\s/.test(char))) {
+            if (hasItem) {
+                items.push(current);
+                current = '';
+                hasItem = false;
+            }
+            continue;
+        }
+        current += char;
+        hasItem = true;
     }
-    
-    var processedArgs = '';
-    // If argument field contains command to run script we do so here
-    if (args.includes('@(')) {
-        const scriptCommand = args.split("@(")[1].split(")")[0];
-        const scriptOutput = await runCommand(scriptCommand);
-        // We expect that the script output that is to be used as arguments will be wrapped with ${}
-        const scriptOutputTrimmed = scriptOutput.split("@(")[1].split(")")[0];
-        processedArgs = args.split("@(")[0] + scriptOutputTrimmed + args.split(")")?.[1];
-    } else {
-        processedArgs = args;
+    if (hasItem) {
+        items.push(current);
     }
-    return processedArgs;
+    return items;
+}
+
+// A list written as text: ["--enable=style,warning", "--suppress=a b:c.c", "-DSTR=\"a b\""].
+// Returns undefined if the text is not a list. This is not JSON, see parseArgumentItems for the rules
+export function parseArgumentList(text: string): string[] | undefined {
+    const trimmed = text.trim();
+    if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+        return undefined;
+    }
+    return parseArgumentItems(trimmed.slice(1, -1));
+}
+
+// An argument that contains @(command) runs the command and uses its output, which is expected to be wrapped in @()
+async function substituteScript(args: string): Promise<string> {
+    if (!args.includes('@(')) {
+        return args;
+    }
+    const scriptCommand = args.split("@(")[1].split(")")[0];
+    const scriptOutput = await runCommand(scriptCommand);
+    // We expect that the script output that is to be used as arguments will be wrapped with @()
+    const scriptOutputTrimmed = scriptOutput.split("@(")[1].split(")")[0];
+    return args.split("@(")[0] + scriptOutputTrimmed + args.split(")")?.[1];
+}
+
+// The arguments as a list with one entry for every argument
+export async function processArguments(raw: RawArguments): Promise<string[]> {
+    const items = typeof raw === 'string' ? parseArgumentList(raw) : raw;
+
+    if (items === undefined) {
+        // One string, like "--enable=all --inline-suppr". The script is run first, its command may contain spaces
+        return tokenizeArguments(await substituteScript(raw as string));
+    }
+
+    // A list: every item is one argument. Only the output of a script, which can be several arguments, is split
+    const result: string[] = [];
+    for (const item of items) {
+        if (item.includes('@(')) {
+            result.push(...tokenizeArguments(await substituteScript(item)));
+        } else {
+            result.push(item);
+        }
+    }
+    return result;
 }
 
 

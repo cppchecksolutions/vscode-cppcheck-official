@@ -17,10 +17,16 @@ const alwaysPathArgs = ['--cppcheck-build-dir=', '-I'];
 // "-I <dir>": the directory can also be the next argument
 const separateValueArgs = ['-I'];
 
-export function splitArgsAndResolvePaths(args: string): Array<string> {
-    // Separate arguments by spaces unless they are within double quotes
-    const parsedArgs = (args.match(/(?:[^\s"]+|"[^"]*")+/g) ?? []).map((arg) => arg.replaceAll('"', ""));
+// Splits a string of arguments on spaces, unless they are within double quotes. The quotes are removed
+export function tokenizeArguments(args: string): string[] {
+    return (args.match(/(?:[^\s"]+|"[^"]*")+/g) ?? []).map((arg) => arg.replaceAll('"', ""));
+}
 
+export function splitArgsAndResolvePaths(args: string): Array<string> {
+    return resolveArgs(tokenizeArguments(args));
+}
+
+export function resolveArgs(parsedArgs: string[]): Array<string> {
     const result: string[] = [];
     for (let i = 0; i < parsedArgs.length; i++) {
         const cleanedArg = parsedArgs[i];
