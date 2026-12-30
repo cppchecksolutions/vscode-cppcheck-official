@@ -3,7 +3,7 @@ import * as cp from 'child_process';
 import * as xml2js from 'xml2js';
 import { promisify } from 'util';
 
-import { resolvePath, findWorkspaceRoot, splitArgsAndResolvePaths, resolveArgs } from './util/path';
+import { resolvePath, findWorkspaceRoot, resolveArgs } from './util/path';
 import { DiagnosticStore } from './util/diagnosticStore';
 import { StatusBar } from './util/statusBar';
 import { CodeActionProvider } from './util/codeActions';
