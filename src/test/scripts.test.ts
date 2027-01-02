@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { processArguments } from '../helpers/settingsHelpers';
+import { findScriptEnd, processArguments, ScriptError } from '../helpers/settingsHelpers';
 import { runCommand } from '../util/scripts';
 
 suite('Script arguments', function () {
@@ -14,8 +14,9 @@ suite('Script arguments', function () {
 	const originalShowErrorMessage = vscode.window.showErrorMessage;
 
 	// Writes a node script and returns the shell command that runs it
+	let scriptCount = 0;
 	function scriptCommand(source: string) {
-		const file = path.join(dir, 'script.js');
+		const file = path.join(dir, `script${scriptCount++}.js`);
 		fs.writeFileSync(file, source);
 		return `node "${file}"`;
 	}
@@ -77,6 +78,64 @@ suite('Script arguments', function () {
 		test('Failing script is rejected', async () => {
 			const command = scriptCommand('process.exit(3);');
 			await assert.rejects(processArguments(`--enable=all @(${command})`));
+		});
+
+		test('Everything after the script is kept, also text with parentheses', async () => {
+			const command = printing('@(--project=p.json)');
+			assert.deepStrictEqual(
+				await processArguments(`@(${command}) --suppress=x:src/f(1).c --std=c++17`),
+				['--project=p.json', '--suppress=x:src/f(1).c', '--std=c++17']
+			);
+		});
+
+		test('Several scripts are replaced', async () => {
+			const first = printing('@(--std=c++17)');
+			const second = printing('@(-DFOO)');
+			assert.deepStrictEqual(
+				await processArguments(`--enable=all @(${first}) @(${second}) --inline-suppr`),
+				['--enable=all', '--std=c++17', '-DFOO', '--inline-suppr']
+			);
+		});
+
+		test('Parentheses in the command and in the output', async () => {
+			// The command receives an argument with parentheses and prints it back
+			const command = scriptCommand(`process.stdout.write('@(' + process.argv[2] + ')');`) + ' "--suppress=x:f(1).c"';
+			assert.deepStrictEqual(await processArguments(`@(${command}) --y`), ['--suppress=x:f(1).c', '--y']);
+		});
+
+		test('A script that prints no arguments removes itself', async () => {
+			assert.deepStrictEqual(await processArguments(`--enable=all @(${printing('@()')})`), ['--enable=all']);
+		});
+
+		test('A failing script is reported with its command', async () => {
+			const command = scriptCommand('process.exit(3);');
+			await assert.rejects(
+				processArguments(`--enable=all @(${command})`),
+				(error: Error) => error instanceof ScriptError && error.message.includes('failed') && error.message.includes(command)
+			);
+		});
+
+		test('Output without @(...) is reported with the output', async () => {
+			const command = printing('--std=c++17');
+			await assert.rejects(
+				processArguments(`@(${command})`),
+				(error: Error) => error instanceof ScriptError && error.message.includes('no arguments wrapped') && error.message.includes('--std=c++17')
+			);
+		});
+
+		test('A script that is not closed is reported', async () => {
+			await assert.rejects(
+				processArguments('--enable=all @(echo hi'),
+				(error: Error) => error instanceof ScriptError && error.message.includes('not closed')
+			);
+		});
+
+		test('The end of a script is found with nested parentheses and quotes', () => {
+			assert.strictEqual(findScriptEnd('@(a) b', 0), 3);
+			assert.strictEqual(findScriptEnd('@(echo $(date)) x', 0), 14);
+			assert.strictEqual(findScriptEnd('@(a "(" b) c', 0), 9);
+			assert.strictEqual(findScriptEnd('@(a', 0), -1);
+			assert.strictEqual(findScriptEnd('x @(a(b) y', 2), -1);
 		});
 	});
 

@@ -9,7 +9,7 @@ import { StatusBar } from './util/statusBar';
 import { CodeActionProvider } from './util/codeActions';
 import { ProjectFileStore, writeSuppressionToProjectFile, isFileInCompilationDatabase, getCompilationDatabasePath, getBuildDirectory } from './util/files';
 import { extractRelatedInformation, setUpDiagnostic, isCriticalWarning, decodeCppcheckEscapes } from './helpers/diagnosticHelpers';
-import { processArguments, SeverityNumber, parseSeverity, severityToNumber } from './helpers/settingsHelpers';
+import { processArguments, RawArguments, ScriptError, SeverityNumber, parseSeverity, severityToNumber } from './helpers/settingsHelpers';
 import { getArguments } from './util/settingsFile';
 import { AnalysisScheduler } from './util/analysisScheduler';
 import { DocumentHashMemory, getDocumentSha1 } from './util/documentHash';
@@ -31,6 +31,26 @@ let previewAnalysisTimer: NodeJS.Timeout | undefined;
 let previewedDocument: vscode.TextDocument | undefined;
 let usesPremiumCppcheck = false;
 let fullAnalysis: Promise<void> | undefined;
+
+let lastScriptError = '';
+
+// Returns undefined, after telling the user, when a script in the arguments fails
+async function processArgumentsReported(raw: RawArguments, always: boolean): Promise<string[] | undefined> {
+    try {
+        const args = await processArguments(raw);
+        lastScriptError = '';
+        return args;
+    } catch (err) {
+        if (!(err instanceof ScriptError)) {
+            throw err;
+        }
+        if (always || err.message !== lastScriptError) {
+            vscode.window.showErrorMessage(err.message);
+        }
+        lastScriptError = err.message;
+        return undefined;
+    }
+}
 
 function isDocumentVisible(document: vscode.TextDocument): boolean {
     return vscode.window.visibleTextEditors.some(editor =>
@@ -93,11 +113,8 @@ async function analyzeDocument(document: vscode.TextDocument): Promise<void> {
         return;
     }
 
-    let processedArgs;
-    try {
-        processedArgs = await processArguments(getArguments(config));
-    } catch (err) {
-        vscode.window.showErrorMessage(`Cppcheck failed to start: ${err}`);
+    const processedArgs = await processArgumentsReported(getArguments(config), false);
+    if (processedArgs === undefined) {
         return;
     }
 
@@ -401,11 +418,8 @@ export async function activate(context: vscode.ExtensionContext) {
                 const userPath = config.get<string>("cppcheck-official.path")?.trim() || "";
                 const commandPath = userPath ? resolvePath(userPath) : "cppcheck";
 
-                let processedArgs;
-                try {
-                    processedArgs = await processArguments(getArguments(config));
-                } catch (err) {
-                    vscode.window.showErrorMessage(`Cppcheck failed to start: ${err}`);
+                const processedArgs = await processArgumentsReported(getArguments(config), false);
+                if (processedArgs === undefined) {
                     return;
                 }
 
