@@ -2,11 +2,13 @@
 import * as vscode from 'vscode';
 import { diagnosticsUnion, getDiagnosticCode } from './diagnostics';
 import { severityToNumber } from '../helpers/settingsHelpers';
+import { isCriticalWarning } from '../helpers/diagnosticHelpers';
 
 export interface DiagnosticMetadata {
     symbolName?: string;
     mainLocLine?: string;
-    hidden: boolean;
+    // Hidden with "Hide this warning". Lasts until the file is analysed again, which creates new warnings
+    hiddenByUser: boolean;
 }
 
 // What the code action provider needs, and nothing more
@@ -20,6 +22,9 @@ export class DiagnosticStore implements DiagnosticMetadataReader {
     private readonly diagnosticsByUri = new Map<string, vscode.Diagnostic[]>();
     private readonly sourcesByUri = new Map<string, Set<string>>();
     private readonly hiddenTypes = new Set<string>();
+
+    // The severity filter. The lowest level shows everything
+    private minSeverity = vscode.DiagnosticSeverity.Information;
 
     constructor(private readonly collection: vscode.DiagnosticCollection) {}
 
@@ -47,7 +52,7 @@ export class DiagnosticStore implements DiagnosticMetadataReader {
 
     // Call once for every diagnostic created from cppcheck output (was metadataStore.set with hidden: false)
     track(diagnostic: vscode.Diagnostic, info: { symbolName?: string; mainLocLine?: string }) {
-        this.metadata.set(diagnostic, { ...info, hidden: false });
+        this.metadata.set(diagnostic, { ...info, hiddenByUser: false });
     }
 
     get hiddenTypeCount() { return this.hiddenTypes.size; }
@@ -66,31 +71,25 @@ export class DiagnosticStore implements DiagnosticMetadataReader {
 
     hideWarning(uri: string, code: string, range: vscode.Range) {
         this.diagnosticsByUri.get(uri)?.forEach(d => {
-            if (getDiagnosticCode(d) === code && d.range.isEqual(range)) {
-                this.setHidden(d, true);
+            if (String(getDiagnosticCode(d)) === code && d.range.isEqual(range)) {
+                this.metadata.set(d, { ...this.metadata.get(d), hiddenByUser: true });
             }
         });
         this.refresh();
     }
 
     hideType(code: string) {
-        this.setHiddenByType(code, true);
         this.hiddenTypes.add(code);
         this.refresh();
     }
 
     revealType(code: string) {
         this.hiddenTypes.delete(code);
-        this.setHiddenByType(code, false);
         this.refresh();
     }
 
     applyMinSeverity(minSeverity: vscode.DiagnosticSeverity) {
-        for (const diagnostics of this.diagnosticsByUri.values()) {
-            for (const d of diagnostics) {
-                this.setHidden(d, severityToNumber(d.severity) < severityToNumber(minSeverity));
-            }
-        }
+        this.minSeverity = minSeverity;
         this.refresh();
     }
 
@@ -112,29 +111,25 @@ export class DiagnosticStore implements DiagnosticMetadataReader {
     }
 
     refresh() {
-        for (const type of this.hiddenTypes) {
-            this.setHiddenByType(type, true);
-        }
         this.collection.clear();
         this.diagnosticsByUri.forEach((diagnostics, uri) => {
-            this.collection.set(
-                vscode.Uri.parse(uri),
-                diagnostics.filter(d => !this.get(d)?.hidden)
-            );
+            this.collection.set(vscode.Uri.parse(uri), diagnostics.filter(d => !this.isHidden(d)));
         });
     }
 
-    private setHidden(diagnostic: vscode.Diagnostic, hidden: boolean) {
-        this.metadata.set(diagnostic, { ...this.metadata.get(diagnostic), hidden });
-    }
-
-    private setHiddenByType(code: string, hidden: boolean) {
-        for (const diagnostics of this.diagnosticsByUri.values()) {
-            for (const d of diagnostics) {
-                if (getDiagnosticCode(d) === code) {
-                    this.setHidden(d, hidden);
-                }
-            }
+    // Why a warning is not displayed. Each reason is checked on its own, so none of them can undo another
+    private isHidden(diagnostic: vscode.Diagnostic): boolean {
+        if (this.metadata.get(diagnostic)?.hiddenByUser) {
+            return true;
         }
+        const code = getDiagnosticCode(diagnostic);
+        if (code !== undefined && this.hiddenTypes.has(String(code))) {
+            return true;
+        }
+        // Critical warnings are shown whatever the severity filter is
+        if (code !== undefined && isCriticalWarning(String(code))) {
+            return false;
+        }
+        return severityToNumber(diagnostic.severity) < severityToNumber(this.minSeverity);
     }
 }
