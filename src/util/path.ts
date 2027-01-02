@@ -105,3 +105,36 @@ export function resolvePath(argPath: string): string {
     }
     return argPath;
 }
+
+// A path in a form that can be compared: forward slashes (cppcheck prints those, VS Code gives backslashes on
+// Windows), without "." and ".." segments or a trailing slash, and in lower case where the file system ignores case
+export function normalizePathForComparison(p: string): string {
+    let normalized = path.posix.normalize(p.replaceAll('\\', '/'));
+    if (normalized.length > 1 && normalized.endsWith('/')) {
+        normalized = normalized.slice(0, -1);
+    }
+    return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+const isAbsoluteNormalized = (p: string) => p.startsWith('/') || /^[a-z]:\//i.test(p);
+
+// Whether a file reported by cppcheck is the file at documentPath. cppcheck reports a path as it found it:
+// absolute, relative to the directory it runs in (the workspace root, `base`), or only the name of the file
+export function isReportedFile(reported: string, documentPath: string, base: string = findWorkspaceRoot()): boolean {
+    if (reported.trim() === '') {
+        return false;
+    }
+    const document = normalizePathForComparison(documentPath);
+    const file = normalizePathForComparison(reported);
+
+    // An absolute path is the file or it is not
+    if (isAbsoluteNormalized(file)) {
+        return file === document;
+    }
+    // A relative path is relative to the directory cppcheck runs in
+    if (normalizePathForComparison(`${base}/${reported}`) === document) {
+        return true;
+    }
+    // Relative to something else, or only a file name: the same ending, in whole names. src/bar.c is not src/foobar.c
+    return document.endsWith('/' + file);
+}

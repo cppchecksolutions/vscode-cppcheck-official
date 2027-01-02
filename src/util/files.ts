@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as path from "path";
 import * as fs from 'fs';
 import * as xml2js from 'xml2js';
-import { findWorkspaceRoot } from './path';
+import { findWorkspaceRoot, normalizePathForComparison } from './path';
 
 export class ProjectFileStore {
     private projectFileUri : vscode.Uri | undefined;
@@ -108,16 +108,11 @@ export async function writeSuppressionToProjectFile(projectFileUri : vscode.Uri,
 export async function isFileInCompilationDatabase(dbPath: string, filePath: string): Promise<boolean> {
     try {
         const entries = JSON.parse(await fs.promises.readFile(dbPath, 'utf8'));
-        const normalize = (p: string) => {
-            const n = path.normalize(p);
-            return process.platform === 'win32' ? n.toLowerCase() : n;
-        };
-        // cppcheck is spawned with this cwd, and it resolves a relative "directory" against its own cwd
-        const baseDir = findWorkspaceRoot() ?? process.cwd();
-        const target = normalize(filePath);
+        const baseDir = findWorkspaceRoot();
+        const target = normalizePathForComparison(filePath);
         return entries.some((e: { file: string; directory?: string }) => {
             const directory = path.resolve(baseDir, e.directory ?? '');
-            return normalize(path.resolve(directory, e.file)) === target;
+            return normalizePathForComparison(path.resolve(directory, e.file)) === target;
         });
     } catch {
         // If we cannot read or parse the database, let cppcheck decide
