@@ -3,7 +3,7 @@ import * as cp from 'child_process';
 import * as xml2js from 'xml2js';
 import { promisify } from 'util';
 
-import { resolvePath, findWorkspaceRoot, resolveArgs } from './util/path';
+import { resolvePath, findWorkspaceRoot, resolveArgs, isReportedFile } from './util/path';
 import { DiagnosticStore } from './util/diagnosticStore';
 import { StatusBar } from './util/statusBar';
 import { CodeActionProvider } from './util/codeActions';
@@ -611,8 +611,9 @@ async function runCppcheckOnFileXML(
                     }
 
                     const mainLoc = locations[locations.length - 1].$;
-                    // If main location is not current file, we are not using a project file and warning is not critical then skip displaying warning
-                    if (!isCriticalWarning(e.$.id) && usingProjectFile && !filePath.endsWith(mainLoc.file)) {
+                    const mainLocIsOpenDocument = isReportedFile(mainLoc.file, document.fileName);
+                    // If main location is not current file, we are using a project file and warning is not critical then skip displaying warning
+                    if (!isCriticalWarning(e.$.id) && usingProjectFile && !mainLocIsOpenDocument) {
                         continue;
                     }
 
@@ -662,15 +663,7 @@ async function runCppcheckOnFileXML(
                     if (relatedInfos.length > 0) {
                         diagnostic.relatedInformation = relatedInfos;
                     }
-                    const diagnosticFile = mainLoc.file;
-                    var diagnosticFileIsOpenDocument = diagnosticFile === document.fileName;
-                    if (!diagnosticFile.includes('/')) {
-                        // If we do not have file path but only name we asume diagnosed file is open document if they share name
-                        if (document.fileName.endsWith(diagnosticFile)) {
-                            diagnosticFileIsOpenDocument = true;
-                        }
-                    }
-                    if (diagnosticFileIsOpenDocument) {
+                    if (mainLocIsOpenDocument) {
                         const uri = document.uri.toString();
                         if (diagnostics[uri] === null || diagnostics[uri] === undefined) {
                             diagnostics[uri] = [];

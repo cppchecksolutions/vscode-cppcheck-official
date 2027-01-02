@@ -6,6 +6,7 @@ import * as fs from 'fs';
 import { findWorkspaceRoot, looksLikePath, resolvePath, splitArgsAndResolvePaths } from '../util/path';
 import { getBuildDirectory } from '../util/files';
 import { parseArgumentList } from '../helpers/settingsHelpers';
+import { isReportedFile, normalizePathForComparison } from '../util/path';
 
 suite('Path helpers', () => {
 	suite('looksLikePath', () => {
@@ -216,5 +217,59 @@ suite('getBuildDirectory', () => {
 
 	test('A path that ends in a backslash together with an escaped quote', () => {
 		assert.deepStrictEqual(parseArgumentList(String.raw`["-IC:\inc\", "-DX=\"1\""]`.replace('\\inc\\"', '\\inc\\\\"').replace('\\\\"', '\\"')), ['-IC:\\inc\\', '-DX="1"']);
+	});
+});
+
+suite('isReportedFile', () => {
+	const base = '/w';
+	const doc = '/w/src/foobar.c';
+
+	test('A path that only ends in the same characters is a different file', () => {
+		assert.strictEqual(isReportedFile('bar.c', doc, base), false);
+		assert.strictEqual(isReportedFile('src/bar.c', doc, base), false);
+		assert.strictEqual(isReportedFile('oobar.c', doc, base), false);
+		assert.strictEqual(isReportedFile('rc/foobar.c', doc, base), false);
+	});
+
+	test('The same file in every form cppcheck can print it', () => {
+		assert.strictEqual(isReportedFile('/w/src/foobar.c', doc, base), true);
+		assert.strictEqual(isReportedFile('src/foobar.c', doc, base), true);
+		assert.strictEqual(isReportedFile('./src/foobar.c', doc, base), true);
+		assert.strictEqual(isReportedFile('src/../src/foobar.c', doc, base), true);
+		assert.strictEqual(isReportedFile('src\\foobar.c', doc, base), true);
+		assert.strictEqual(isReportedFile('/w/src/foobar.c/', doc, base), true);
+		// Only the name of the file
+		assert.strictEqual(isReportedFile('foobar.c', doc, base), true);
+	});
+
+	test('A different absolute path is a different file', () => {
+		assert.strictEqual(isReportedFile('/w/src/bar.c', doc, base), false);
+		assert.strictEqual(isReportedFile('/other/src/foobar.c', doc, base), false);
+	});
+
+	test('A relative path that ends the same way, whatever it is relative to', () => {
+		assert.strictEqual(isReportedFile('src/foobar.c', '/other/src/foobar.c', base), true);
+	});
+
+	test('Nothing useful to compare', () => {
+		assert.strictEqual(isReportedFile('', doc, base), false);
+		assert.strictEqual(isReportedFile('  ', doc, base), false);
+		assert.strictEqual(isReportedFile('0', doc, base), false);
+	});
+
+	test('Windows paths: backslashes and forward slashes are the same', () => {
+		assert.strictEqual(isReportedFile('C:/w/src/a.c', 'C:\\w\\src\\a.c', 'C:\\w'), true);
+		assert.strictEqual(isReportedFile('src/a.c', 'C:\\w\\src\\a.c', 'C:\\w'), true);
+		assert.strictEqual(isReportedFile('C:/w/src/b.c', 'C:\\w\\src\\a.c', 'C:\\w'), false);
+	});
+
+	test('Case only counts where the file system is case sensitive', () => {
+		const sameOnThisPlatform = process.platform === 'win32';
+		assert.strictEqual(isReportedFile('/w/src/Foobar.c', doc, base), sameOnThisPlatform);
+		assert.strictEqual(isReportedFile('c:/w/src/a.c', 'C:\\w\\src\\a.c', 'C:\\w'), sameOnThisPlatform);
+	});
+
+	test('normalizePathForComparison', () => {
+		assert.strictEqual(normalizePathForComparison('a\\b\\..\\c/./d'), 'a/c/d');
 	});
 });
