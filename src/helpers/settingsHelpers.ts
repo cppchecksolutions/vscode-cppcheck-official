@@ -51,7 +51,7 @@ function parseArgumentItems(text: string): string[] {
 
         // A script is not split at its spaces, it is run later by processArguments
         if (!inQuotes && text.startsWith('@(', i)) {
-            const end = text.indexOf(')', i);
+            const end = findScriptEnd(text, i);
             if (end !== -1) {
                 current += text.slice(i, end + 1);
                 hasItem = true;
@@ -93,16 +93,75 @@ export function parseArgumentList(text: string): string[] | undefined {
     return parseArgumentItems(trimmed.slice(1, -1));
 }
 
-// An argument that contains @(command) runs the command and uses its output, which is expected to be wrapped in @()
-async function substituteScript(args: string): Promise<string> {
-    if (!args.includes('@(')) {
-        return args;
+// A script in the arguments failed or gave something unusable. The message is meant for the user
+export class ScriptError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'ScriptError';
     }
-    const scriptCommand = args.split("@(")[1].split(")")[0];
-    const scriptOutput = await runCommand(scriptCommand);
-    // We expect that the script output that is to be used as arguments will be wrapped with @()
-    const scriptOutputTrimmed = scriptOutput.split("@(")[1].split(")")[0];
-    return args.split("@(")[0] + scriptOutputTrimmed + args.split(")")?.[1];
+}
+
+const shorten = (text: string, max = 300) => text.length > max ? text.slice(0, max) + '...' : text;
+
+// The index of the ")" that ends the "@(" at `start`, or -1 if there is none. Parentheses can be nested, and
+// parentheses within double quotes do not count, so both a command and the arguments it prints may contain them
+export function findScriptEnd(text: string, start: number): number {
+    let depth = 0;
+    let inQuotes = false;
+    for (let i = start + 1; i < text.length; i++) {
+        const char = text[i];
+        if (char === '"') {
+            inQuotes = !inQuotes;
+        } else if (!inQuotes && char === '(') {
+            depth++;
+        } else if (!inQuotes && char === ')') {
+            depth--;
+            if (depth === 0) {
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
+// Runs a script. Its output has to contain the arguments wrapped in @(...), anything else it prints is ignored
+async function runScript(command: string): Promise<string> {
+    let output: string;
+    try {
+        output = await runCommand(command);
+    } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new ScriptError(`Cppcheck: the script @(${command}) in the arguments failed: ${shorten(reason)}`);
+    }
+    const start = output.indexOf('@(');
+    const end = start === -1 ? -1 : findScriptEnd(output, start);
+    if (end === -1) {
+        throw new ScriptError(
+            `Cppcheck: the output of the script @(${command}) has no arguments wrapped in @(...). ` +
+            `Output: ${shorten(output.trim()) || '(empty)'}`
+        );
+    }
+    return output.slice(start + 2, end);
+}
+
+// Replaces every @(command) with the arguments that the command prints. Text around the scripts is kept as it is.
+// The output of a script is not searched for scripts again
+async function substituteScripts(args: string): Promise<string> {
+    let result = '';
+    let position = 0;
+    for (;;) {
+        const start = args.indexOf('@(', position);
+        if (start === -1) {
+            break;
+        }
+        const end = findScriptEnd(args, start);
+        if (end === -1) {
+            throw new ScriptError(`Cppcheck: "@(" in the arguments is not closed with ")": ${shorten(args.slice(start))}`);
+        }
+        result += args.slice(position, start) + await runScript(args.slice(start + 2, end));
+        position = end + 1;
+    }
+    return result + args.slice(position);
 }
 
 // The arguments as a list with one entry for every argument
@@ -111,14 +170,14 @@ export async function processArguments(raw: RawArguments): Promise<string[]> {
 
     if (items === undefined) {
         // One string, like "--enable=all --inline-suppr". The script is run first, its command may contain spaces
-        return tokenizeArguments(await substituteScript(raw as string));
+        return tokenizeArguments(await substituteScripts(raw as string));
     }
 
     // A list: every item is one argument. Only the output of a script, which can be several arguments, is split
     const result: string[] = [];
     for (const item of items) {
         if (item.includes('@(')) {
-            result.push(...tokenizeArguments(await substituteScript(item)));
+            result.push(...tokenizeArguments(await substituteScripts(item)));
         } else {
             result.push(item);
         }
